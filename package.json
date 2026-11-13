@@ -1,0 +1,43 @@
+{
+  "name": "@ghost-n-steel/rn-bahi",
+  "version": "1.0.0",
+  "description": "Touch-first mobile spreadsheet engine for React Native with formula evaluation, cell coordinate highlights, and quick formula chips.",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "prepublishOnly": "tsc"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ghost-n-steel/rn-bahi.git"
+  },
+  "keywords": [
+    "react-native",
+    "spreadsheet",
+    "excel",
+    "sheets",
+    "grid",
+    "formula",
+    "expo",
+    "ios",
+    "android",
+    "web"
+  ],
+  "author": "Ghost & Steel",
+  "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/ghost-n-steel/rn-bahi/issues"
+  },
+  "homepage": "https://github.com/ghost-n-steel/rn-bahi#readme",
+  "peerDependencies": {
+    "react": ">=18.0.0",
+    "react-native": ">=0.70.0"
+  },
+  "devDependencies": {
+    "@types/react": "~19.3.0",
+    "react": "^19.3.0",
+    "react-native": "^0.88.1",
+    "typescript": "^5.9.3"
+  }
+}

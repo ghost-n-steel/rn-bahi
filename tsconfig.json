@@ -1,0 +1,25 @@
+{
+    "compilerOptions":  {
+                            "target":  "esnext",
+                            "module":  "esnext",
+                            "lib":  [
+                                        "es2020"
+                                    ],
+                            "jsx":  "react-native",
+                            "declaration":  true,
+                            "rootDir":  "./src",
+                            "outDir":  "./lib",
+                            "strict":  true,
+                            "esModuleInterop":  true,
+                            "skipLibCheck":  true,
+                            "forceConsistentCasingInFileNames":  true,
+                            "moduleResolution":  "bundler"
+                        },
+    "include":  [
+                    "src"
+                ],
+    "exclude":  [
+                    "node_modules",
+                    "lib"
+                ]
+}
