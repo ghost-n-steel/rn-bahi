@@ -1,4 +1,4 @@
-# @ghost-n-steel/rn-bahi ??
+# rn-bahi
 
 A touch-first, lightweight mobile spreadsheet engine for React Native (iOS, Android, and Web) with dynamic formula evaluation, cell coordinate highlights, and quick formula entry chips.
 
@@ -6,38 +6,38 @@ Part of the **Ghost & Steel** open-source suite.
 
 ---
 
-## ?? Features
+## Features
 
-- ?? **Pure Native Touch Grid**: Fast, zero-dependency 2D scrolling matrix supporting arbitrary rows and columns.
-- ?? **Active Coordinate Feedback**: Automatic column letter and row number highlighting (like Google Sheets/Excel).
-- ?? **Formula Engine Built-In**:
+- **Pure Native Touch Grid**: Fast, zero-dependency 2D scrolling matrix supporting arbitrary rows and columns.
+- **Active Coordinate Feedback**: Automatic column letter and row number highlighting (like Google Sheets/Excel).
+- **Formula Engine Built-In**:
   - Range aggregations: `=SUM(C2:C10)`, `=AVG(C2:C10)`, `=COUNT(C2:C10)`, `=MIN(...)`, `=MAX(...)`.
   - Inline arithmetic formulas: `=C2 * 1.18 + 50`.
   - Circular reference protection.
-- ? **Quick Formula Chips**: One-tap thumb chips (`? SUM`, `AVG`, `COUNT`, `MAX`, `MIN`) above the formula bar.
-- ??? **Full Imperative Control**: Access and mutate cells imperatively via `BahiSpreadsheetRef` (`getCellValue`, `setCellValue`, `getData`, `setData`, `clear`).
-- ?? **Deeply Themeable**: Custom cell width, row height, index widths, and brand accent colors.
+- **Quick Formula Chips**: One-tap thumb chips (`SUM`, `AVG`, `COUNT`, `MAX`, `MIN`) above the formula bar.
+- **Full Imperative Control**: Access and mutate cells imperatively via `BahiSpreadsheetRef` (`getCellValue`, `setCellValue`, `getData`, `setData`, `clear`).
+- **Deeply Themeable**: Custom cell width, row height, index widths, and brand accent colors.
 
 ---
 
-## ?? Installation
+## Installation
 
 ```bash
-npm install @ghost-n-steel/rn-bahi
+npm install rn-bahi
 # or
-yarn add @ghost-n-steel/rn-bahi
+yarn add rn-bahi
 # or
-npx expo install @ghost-n-steel/rn-bahi
+npx expo install rn-bahi
 ```
 
 ---
 
-## ?? Quick Start
+## Quick Start
 
 ```tsx
 import React, { useRef } from 'react';
 import { SafeAreaView, StyleSheet } from 'react-native';
-import { BahiSpreadsheet, BahiSpreadsheetRef } from '@ghost-n-steel/rn-bahi';
+import { BahiSpreadsheet, BahiSpreadsheetRef } from 'rn-bahi';
 
 export default function LedgerScreen() {
   const sheetRef = useRef<BahiSpreadsheetRef>(null);
@@ -81,7 +81,7 @@ const styles = StyleSheet.create({
 
 ---
 
-## ?? API Reference
+## API Reference
 
 ### `<BahiSpreadsheet />` Props
 
@@ -98,7 +98,7 @@ const styles = StyleSheet.create({
 | `cellHeight` | `number` | `38` | Height of rows in pixels. |
 | `headerWidth` | `number` | `42` | Width of the row numbers index column. |
 | `showFormulaBar` | `boolean` | `true` | Toggles visibility of the formula text input. |
-| `showQuickChips` | `boolean` | `true` | Toggles formula helper chips (`? SUM`, `AVG`, etc.). |
+| `showQuickChips` | `boolean` | `true` | Toggles formula helper chips (`SUM`, `AVG`, etc.). |
 | `readOnly` | `boolean` | `false` | Disables editing. |
 
 ### Imperative `BahiSpreadsheetRef` Methods
@@ -124,15 +124,15 @@ sheetRef.current?.clear();
 
 ---
 
-## ??? Maintenance & Roadmap (Ghost & Steel)
+## Maintenance & Roadmap
 
-`@ghost-n-steel/rn-bahi` is maintained by **Ghost & Steel** as part of its long-term open-source initiative.
+`rn-bahi` is maintained by **Ghost & Steel** as part of its long-term open-source initiative.
 
 - [x] **v1.0**: Pure native touch matrix, dynamic coordinate highlighting, range formulas, quick chips.
 - [ ] **v2.0**: Virtualized windowing for 1M+ cells, multi-cell drag selection, CSV import/export.
 
 ---
 
-## ?? License
+## License
 
-MIT � [Ghost & Steel](https://github.com/ghost-n-steel)
+MIT © [Ghost & Steel](https://github.com/ghost-n-steel)
