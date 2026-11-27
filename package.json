@@ -1,12 +1,21 @@
 {
-  "name": "@ghost-n-steel/rn-bahi",
+  "name": "rn-bahi",
   "version": "1.0.0",
   "description": "Touch-first mobile spreadsheet engine for React Native with formula evaluation, cell coordinate highlights, and quick formula chips.",
   "main": "lib/index.js",
+  "react-native": "src/index.ts",
   "types": "lib/index.d.ts",
+  "files": [
+    "src",
+    "lib"
+  ],
   "scripts": {
     "build": "tsc",
-    "prepublishOnly": "tsc"
+    "prepublishOnly": "tsc",
+    "example:start": "npm --prefix example start",
+    "example:web": "npm --prefix example run web",
+    "example:android": "npm --prefix example run android",
+    "example:ios": "npm --prefix example run ios"
   },
   "repository": {
     "type": "git",

@@ -14,9 +14,10 @@ Part of the **Ghost & Steel** open-source suite.
   - Range aggregations: `=SUM(C2:C10)`, `=AVG(C2:C10)`, `=COUNT(C2:C10)`, `=MIN(...)`, `=MAX(...)`.
   - Inline arithmetic formulas: `=C2 * 1.18 + 50`.
   - Circular reference protection.
-- **Quick Formula Chips**: One-tap thumb chips (`SUM`, `AVG`, `COUNT`, `MAX`, `MIN`) above the formula bar.
+- **Quick Formula Chips**: One-tap thumb chips (`∑ SUM`, `AVG`, `COUNT`, `MAX`, `MIN`) above the formula bar.
 - **Full Imperative Control**: Access and mutate cells imperatively via `BahiSpreadsheetRef` (`getCellValue`, `setCellValue`, `getData`, `setData`, `clear`).
-- **Deeply Themeable**: Custom cell width, row height, index widths, and brand accent colors.
+- **Dark Mode & Theming**: Built-in light/dark theme support with custom accent colors.
+- **Cross-Platform**: First-class support for iOS, Android, and Web (Expo).
 
 ---
 
@@ -81,6 +82,20 @@ const styles = StyleSheet.create({
 
 ---
 
+## Running the Example (Expo & Web)
+
+An interactive example app is included in the `example/` folder.
+
+```bash
+# Test on Web in browser
+npm run example:web
+
+# Test on Mobile (iOS / Android) via Expo Go
+npm run example:start
+```
+
+---
+
 ## API Reference
 
 ### `<BahiSpreadsheet />` Props
@@ -98,8 +113,10 @@ const styles = StyleSheet.create({
 | `cellHeight` | `number` | `38` | Height of rows in pixels. |
 | `headerWidth` | `number` | `42` | Width of the row numbers index column. |
 | `showFormulaBar` | `boolean` | `true` | Toggles visibility of the formula text input. |
-| `showQuickChips` | `boolean` | `true` | Toggles formula helper chips (`SUM`, `AVG`, etc.). |
+| `showQuickChips` | `boolean` | `true` | Toggles formula helper chips (`∑ SUM`, `AVG`, etc.). |
 | `readOnly` | `boolean` | `false` | Disables editing. |
+| `theme` | `'light' \| 'dark'` | `'light'` | Theme mode for background, text, and grid colors. |
+| `isDark` | `boolean` | `false` | Convenience flag for dark mode. |
 
 ### Imperative `BahiSpreadsheetRef` Methods
 

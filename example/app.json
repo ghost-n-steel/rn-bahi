@@ -1,0 +1,16 @@
+{
+  "expo": {
+    "name": "rn-bahi",
+    "slug": "rn-bahi",
+    "version": "1.0.0",
+    "orientation": "default",
+    "icon": "./assets/rn-bahi-icon.png",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "supportsTablet": true
+    },
+    "web": {
+      "bundler": "metro"
+    }
+  }
+}

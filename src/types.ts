@@ -1,6 +1,7 @@
 import type { StyleProp, ViewStyle } from 'react-native';
 
 export type CellGrid = Record<string, string>;
+export type ThemeMode = 'light' | 'dark';
 
 export interface BahiSpreadsheetProps {
   /** Number of rows in the spreadsheet (default: 30) */
@@ -31,6 +32,10 @@ export interface BahiSpreadsheetProps {
   style?: StyleProp<ViewStyle>;
   /** Disable user edits */
   readOnly?: boolean;
+  /** Theme mode ('light' | 'dark') (default: 'light') */
+  theme?: ThemeMode;
+  /** Convenience boolean for dark mode */
+  isDark?: boolean;
 }
 
 export interface BahiSpreadsheetRef {
