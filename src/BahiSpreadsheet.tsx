@@ -24,13 +24,12 @@ import {
 import { FORMULA_CATALOG, PALETTE_COLORS, ZOOM_LEVELS } from './constants';
 import {
   colIndexToLetter,
-  colLetterToIndex,
   computeSheetValues,
   evaluateFormula,
   formatDisplayValue,
   parseCellId,
 } from './formulaEngine';
-import { loadWorkbook, saveWorkbook } from './storage';
+import { flushWorkbook, loadWorkbook, saveWorkbook } from './storage';
 import {
   BahiSpreadsheetProps,
   BahiSpreadsheetRef,
@@ -52,6 +51,12 @@ interface SelectionBounds {
   minRow: number;
   maxRow: number;
 }
+
+// Bitmask flags for range border edges (avoids allocating objects per cell)
+const EDGE_TOP = 1;
+const EDGE_BOTTOM = 2;
+const EDGE_LEFT = 4;
+const EDGE_RIGHT = 8;
 
 function getSelectionBounds(startId: string, endId?: string): SelectionBounds | null {
   const s = parseCellId(startId);
@@ -118,12 +123,96 @@ interface PaletteTheme {
   mutedText: string;
 }
 
+// --- Memoized Column & Row Header Cells ---
+
+interface ColHeaderCellProps {
+  col: string;
+  width: number;
+  height: number;
+  isActive: boolean;
+  palette: PaletteTheme;
+  onPressCol: (col: string) => void;
+}
+
+const ColHeaderCell = memo(
+  ({ col, width, height, isActive, palette, onPressCol }: ColHeaderCellProps) => (
+    <Pressable
+      onPress={() => onPressCol(col)}
+      style={[
+        styles.colHeaderCell,
+        {
+          width,
+          height,
+          backgroundColor: isActive ? palette.activeHeaderBg : palette.headerBg,
+          borderColor: palette.gridBorder,
+        },
+        isActive && {
+          borderBottomColor: palette.selectionBorder,
+          borderBottomWidth: 2,
+        },
+      ]}
+    >
+      <Text
+        style={[
+          styles.headerText,
+          { color: isActive ? palette.activeHeaderText : palette.headerText },
+          isActive && styles.headerTextBold,
+        ]}
+      >
+        {col}
+      </Text>
+    </Pressable>
+  )
+);
+
+ColHeaderCell.displayName = 'ColHeaderCell';
+
+interface RowHeaderCellProps {
+  rowNum: number;
+  width: number;
+  height: number;
+  isActive: boolean;
+  palette: PaletteTheme;
+  onPressRow: (rowNum: number) => void;
+}
+
+const RowHeaderCell = memo(
+  ({ rowNum, width, height, isActive, palette, onPressRow }: RowHeaderCellProps) => (
+    <Pressable
+      onPress={() => onPressRow(rowNum)}
+      style={[
+        styles.rowHeaderCell,
+        {
+          width,
+          height,
+          backgroundColor: isActive ? palette.activeHeaderBg : palette.headerBg,
+          borderColor: palette.gridBorder,
+        },
+        isActive && {
+          borderRightColor: palette.selectionBorder,
+          borderRightWidth: 2,
+        },
+      ]}
+    >
+      <Text
+        style={[
+          styles.headerText,
+          { color: isActive ? palette.activeHeaderText : palette.headerText },
+          isActive && styles.headerTextBold,
+        ]}
+      >
+        {rowNum}
+      </Text>
+    </Pressable>
+  )
+);
+
+RowHeaderCell.displayName = 'RowHeaderCell';
+
 // --- Memoized Grid Cell ---
 
 interface GridCellProps {
   cellId: string;
-  colIndex: number;
-  rowNum: number;
   width: number;
   height: number;
   displayText: string;
@@ -131,7 +220,7 @@ interface GridCellProps {
   cellFormat?: CellFormat;
   isSelected: boolean;
   isInRange: boolean;
-  rangeEdges: { top: boolean; bottom: boolean; left: boolean; right: boolean };
+  rangeEdgeMask: number;
   isEditing: boolean;
   editingText: string;
   zoomScale: number;
@@ -152,7 +241,7 @@ const GridCell = memo(
     cellFormat,
     isSelected,
     isInRange,
-    rangeEdges,
+    rangeEdgeMask,
     isEditing,
     editingText,
     zoomScale,
@@ -165,7 +254,6 @@ const GridCell = memo(
     const isFormula = rawText.startsWith('=');
     const isErrorVal = displayText.startsWith('#');
 
-    // Numeric auto-right-align like Google Sheets unless explicitly aligned
     const isNumeric =
       !cellFormat?.align &&
       displayText !== '' &&
@@ -193,11 +281,15 @@ const GridCell = memo(
     const hasBoxBorder = cellFormat?.border === 'box' || cellFormat?.border === 'all';
     const hasBottomBorder = cellFormat?.border === 'bottom';
 
+    const edgeTop = (rangeEdgeMask & EDGE_TOP) !== 0;
+    const edgeBottom = (rangeEdgeMask & EDGE_BOTTOM) !== 0;
+    const edgeLeft = (rangeEdgeMask & EDGE_LEFT) !== 0;
+    const edgeRight = (rangeEdgeMask & EDGE_RIGHT) !== 0;
+
     return (
       <Pressable
         onPress={(e: any) => {
-          const shiftKey = Boolean(e?.nativeEvent?.shiftKey);
-          onPressCell(cellId, shiftKey);
+          onPressCell(cellId, Boolean(e?.nativeEvent?.shiftKey));
         }}
         style={[
           styles.cell,
@@ -216,14 +308,14 @@ const GridCell = memo(
             borderBottomWidth: 1.5,
           },
           isInRange && !isSelected && {
-            borderTopColor: rangeEdges.top ? palette.selectionBorder : palette.gridBorder,
-            borderBottomColor: rangeEdges.bottom ? palette.selectionBorder : palette.gridBorder,
-            borderLeftColor: rangeEdges.left ? palette.selectionBorder : palette.gridBorder,
-            borderRightColor: rangeEdges.right ? palette.selectionBorder : palette.gridBorder,
-            borderTopWidth: rangeEdges.top ? 1.5 : 0.5,
-            borderBottomWidth: rangeEdges.bottom ? 1.5 : 0.5,
-            borderLeftWidth: rangeEdges.left ? 1.5 : 0.5,
-            borderRightWidth: rangeEdges.right ? 1.5 : 0.5,
+            borderTopColor: edgeTop ? palette.selectionBorder : palette.gridBorder,
+            borderBottomColor: edgeBottom ? palette.selectionBorder : palette.gridBorder,
+            borderLeftColor: edgeLeft ? palette.selectionBorder : palette.gridBorder,
+            borderRightColor: edgeRight ? palette.selectionBorder : palette.gridBorder,
+            borderTopWidth: edgeTop ? 1.5 : 0.5,
+            borderBottomWidth: edgeBottom ? 1.5 : 0.5,
+            borderLeftWidth: edgeLeft ? 1.5 : 0.5,
+            borderRightWidth: edgeRight ? 1.5 : 0.5,
           },
           isSelected && {
             borderColor: palette.selectionBorder,
@@ -253,7 +345,7 @@ const GridCell = memo(
               Platform.OS === 'web' && ({ outlineStyle: 'none' } as any),
             ]}
           />
-        ) : (
+        ) : displayText !== '' ? (
           <Text
             numberOfLines={1}
             style={[
@@ -270,9 +362,8 @@ const GridCell = memo(
           >
             {displayText}
           </Text>
-        )}
+        ) : null}
 
-        {/* Google Sheets classic bottom-right fill handle square */}
         {isSelected && !isEditing && (
           <View
             pointerEvents="none"
@@ -292,7 +383,7 @@ const GridCell = memo(
 
 GridCell.displayName = 'GridCell';
 
-// --- Memoized Grid Row ---
+// --- Memoized Grid Row (receives ONLY row-scoped selection props!) ---
 
 interface GridRowProps {
   rowNum: number;
@@ -302,10 +393,12 @@ interface GridRowProps {
   data: CellGrid;
   computedValues: Record<string, string>;
   formats: CellFormatMap;
-  selectedCell: string;
-  selectionBounds: SelectionBounds | null;
-  editingCell: string | null;
-  editingText: string;
+  selectedCol: number; // -1 if active cell is not on this row
+  editingCol: number; // -1 if editing cell is not on this row
+  editingText: string; // '' if editing cell is not on this row
+  rangeMinCol: number; // -1 if this row is not inside range
+  rangeMaxCol: number;
+  rangeRowEdgeMask: number; // EDGE_TOP | EDGE_BOTTOM for this row
   zoomScale: number;
   palette: PaletteTheme;
   onPressCell: (cellId: string, shiftKey: boolean) => void;
@@ -323,10 +416,12 @@ const GridRow = memo(
     data,
     computedValues,
     formats,
-    selectedCell,
-    selectionBounds,
-    editingCell,
+    selectedCol,
+    editingCol,
     editingText,
+    rangeMinCol,
+    rangeMaxCol,
+    rangeRowEdgeMask,
     zoomScale,
     palette,
     onPressCell,
@@ -334,10 +429,7 @@ const GridRow = memo(
     onSubmitInline,
     onBlurInline,
   }: GridRowProps) => {
-    const rowInBounds =
-      selectionBounds !== null &&
-      rowNum >= selectionBounds.minRow &&
-      rowNum <= selectionBounds.maxRow;
+    const rowInRange = rangeMinCol !== -1;
 
     return (
       <View style={styles.row}>
@@ -346,32 +438,23 @@ const GridRow = memo(
           const rawVal = data[cellId] || '';
           const compVal = computedValues[cellId] ?? rawVal;
           const fmt = formats[cellId];
-          const displayText = formatDisplayValue(compVal, fmt);
+          const displayText = compVal ? formatDisplayValue(compVal, fmt) : '';
 
-          const isSelected = selectedCell === cellId;
-          const isInRange =
-            rowInBounds &&
-            selectionBounds !== null &&
-            colIdx >= selectionBounds.minCol &&
-            colIdx <= selectionBounds.maxCol;
+          const isSelected = selectedCol === colIdx;
+          const isEditing = editingCol === colIdx;
+          const isInRange = rowInRange && colIdx >= rangeMinCol && colIdx <= rangeMaxCol;
 
-          const rangeEdges = isInRange && selectionBounds
-            ? {
-                top: rowNum === selectionBounds.minRow,
-                bottom: rowNum === selectionBounds.maxRow,
-                left: colIdx === selectionBounds.minCol,
-                right: colIdx === selectionBounds.maxCol,
-              }
-            : { top: false, bottom: false, left: false, right: false };
-
-          const isEditing = editingCell === cellId;
+          let rangeEdgeMask = 0;
+          if (isInRange) {
+            rangeEdgeMask = rangeRowEdgeMask;
+            if (colIdx === rangeMinCol) rangeEdgeMask |= EDGE_LEFT;
+            if (colIdx === rangeMaxCol) rangeEdgeMask |= EDGE_RIGHT;
+          }
 
           return (
             <GridCell
               key={cellId}
               cellId={cellId}
-              colIndex={colIdx}
-              rowNum={rowNum}
               width={cellWidth}
               height={cellHeight}
               displayText={displayText}
@@ -379,7 +462,7 @@ const GridRow = memo(
               cellFormat={fmt}
               isSelected={isSelected}
               isInRange={isInRange}
-              rangeEdges={rangeEdges}
+              rangeEdgeMask={rangeEdgeMask}
               isEditing={isEditing}
               editingText={isEditing ? editingText : ''}
               zoomScale={zoomScale}
@@ -475,9 +558,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     const [undoMap, setUndoMap] = useState<Record<string, HistorySnapshot[]>>({});
     const [redoMap, setRedoMap] = useState<Record<string, HistorySnapshot[]>>({});
 
-    // Inline editing & formula bar state
+    // Local editing draft state (keeps keystrokes fast without re-rendering grid!)
     const [editingCell, setEditingCell] = useState<string | null>(null);
     const [inlineText, setInlineText] = useState<string>('');
+    const [formulaDraft, setFormulaDraft] = useState<string | null>(null);
     const [nameBoxText, setNameBoxText] = useState<string>('A1');
     const [isNameBoxFocused, setIsNameBoxFocused] = useState<boolean>(false);
     const [isFormulaBarFocused, setIsFormulaBarFocused] = useState<boolean>(false);
@@ -496,7 +580,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     const horizontalScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
     const formulaInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
     const lastTapRef = useRef<{ cellId: string; time: number }>({ cellId: '', time: 0 });
-    const editSnapshotTakenRef = useRef<boolean>(false);
+    const inlineTextRef = useRef<string>('');
+    const formulaDraftRef = useRef<string | null>(null);
 
     const activeSheet = useMemo(
       () => sheets.find((s) => s.id === activeSheetId) || sheets[0],
@@ -508,13 +593,31 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     const data = activeSheet.data;
     const formats = activeSheet.formats;
 
-    // Persist workbook automatically whenever sheets, activeSheetId, or zoom change
+    // Persist workbook (memory immediate, localStorage debounced 300ms)
     useEffect(() => {
       saveWorkbook(persistKey, { sheets, activeSheetId, zoom });
       if (onSheetsChange) {
         onSheetsChange(sheets, activeSheetId);
       }
     }, [sheets, activeSheetId, zoom, persistKey, onSheetsChange]);
+
+    // Flush storage on unmount & browser tab hide/unload
+    useEffect(() => {
+      if (Platform.OS === 'web') {
+        const g = globalThis as any;
+        const handleFlush = () => flushWorkbook(persistKey);
+        g.addEventListener?.('beforeunload', handleFlush);
+        g.document?.addEventListener?.('visibilitychange', handleFlush);
+        return () => {
+          handleFlush();
+          g.removeEventListener?.('beforeunload', handleFlush);
+          g.document?.removeEventListener?.('visibilitychange', handleFlush);
+        };
+      }
+      return () => {
+        flushWorkbook(persistKey);
+      };
+    }, [persistKey]);
 
     // Sync Name Box display when selection changes
     useEffect(() => {
@@ -532,7 +635,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       return map;
     }, [sheets]);
 
-    // Compute all formulas on active sheet once per data change
+    // Compute all formulas on active sheet once per data commit
     const computedValues = useMemo(() => {
       if (!enableFormulas) return data;
       return computeSheetValues(data, sheetsByName, activeSheet.name);
@@ -541,6 +644,12 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     const selectionBounds = useMemo(
       () => getSelectionBounds(selectedCell, selectionEnd),
       [selectedCell, selectionEnd]
+    );
+
+    const selectedParsed = useMemo(() => parseCellId(selectedCell), [selectedCell]);
+    const editingParsed = useMemo(
+      () => (editingCell ? parseCellId(editingCell) : null),
+      [editingCell]
     );
 
     const zoomScale = zoom / 100;
@@ -598,10 +707,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     );
 
     const updateActiveSheet = useCallback(
-      (
-        updater: (sheet: SheetData) => SheetData,
-        recordUndo = false
-      ) => {
+      (updater: (sheet: SheetData) => SheetData, recordUndo = false) => {
         setSheets((prevSheets) =>
           prevSheets.map((s) => {
             if (s.id !== activeSheetId) return s;
@@ -619,7 +725,46 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       [activeSheetId, onChange, pushUndoSnapshot]
     );
 
+    const setCellValueDirect = useCallback(
+      (cellId: string, val: string, withUndo = true) => {
+        if (readOnly) return;
+        updateActiveSheet((s) => {
+          const existing = s.data[cellId] || '';
+          if (existing === val) return s;
+          const nextData = { ...s.data };
+          if (val === '') {
+            delete nextData[cellId];
+          } else {
+            nextData[cellId] = val;
+          }
+          return { ...s, data: nextData };
+        }, withUndo);
+      },
+      [readOnly, updateActiveSheet]
+    );
+
+    const commitPendingEdits = useCallback(() => {
+      if (editingCell) {
+        const val = inlineTextRef.current;
+        if ((data[editingCell] || '') !== val) {
+          setCellValueDirect(editingCell, val, true);
+        }
+        setEditingCell(null);
+        inlineTextRef.current = '';
+        setInlineText('');
+      }
+      if (formulaDraftRef.current !== null) {
+        const val = formulaDraftRef.current;
+        if ((data[selectedCell] || '') !== val) {
+          setCellValueDirect(selectedCell, val, true);
+        }
+        formulaDraftRef.current = null;
+        setFormulaDraft(null);
+      }
+    }, [editingCell, data, selectedCell, setCellValueDirect]);
+
     const handleUndo = useCallback(() => {
+      commitPendingEdits();
       const stack = undoMap[activeSheetId] || [];
       if (stack.length === 0) return;
       const previous = stack[stack.length - 1];
@@ -636,10 +781,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         data: previous.data,
         formats: previous.formats,
       }));
-      setEditingCell(null);
-    }, [undoMap, activeSheetId, data, formats, updateActiveSheet]);
+    }, [commitPendingEdits, undoMap, activeSheetId, data, formats, updateActiveSheet]);
 
     const handleRedo = useCallback(() => {
+      commitPendingEdits();
       const stack = redoMap[activeSheetId] || [];
       if (stack.length === 0) return;
       const next = stack[stack.length - 1];
@@ -656,28 +801,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         data: next.data,
         formats: next.formats,
       }));
-      setEditingCell(null);
-    }, [redoMap, activeSheetId, data, formats, updateActiveSheet]);
-
-    const setCellValueDirect = useCallback(
-      (cellId: string, val: string, withUndo = false) => {
-        if (readOnly) return;
-        updateActiveSheet((s) => {
-          const nextData = { ...s.data };
-          if (val === '') {
-            delete nextData[cellId];
-          } else {
-            nextData[cellId] = val;
-          }
-          return { ...s, data: nextData };
-        }, withUndo);
-      },
-      [readOnly, updateActiveSheet]
-    );
+    }, [commitPendingEdits, redoMap, activeSheetId, data, formats, updateActiveSheet]);
 
     const selectCellTarget = useCallback(
       (cellId: string, extendRange = false) => {
-        editSnapshotTakenRef.current = false;
         updateActiveSheet((s) => ({
           ...s,
           selectedCell: extendRange ? s.selectedCell || cellId : cellId,
@@ -708,12 +835,142 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       [rows, scaledCellWidth]
     );
 
+    // --- Stable Callback Refs for Zero-Churn Memoization ---
+
+    const stateRef = useRef({
+      editingCell,
+      selectedCell,
+      selectionEnd,
+      readOnly,
+      data,
+      rows,
+      colLetters,
+      activePopover,
+      commitPendingEdits,
+      selectCellTarget,
+      setCellValueDirect,
+      updateActiveSheet,
+    });
+    stateRef.current = {
+      editingCell,
+      selectedCell,
+      selectionEnd,
+      readOnly,
+      data,
+      rows,
+      colLetters,
+      activePopover,
+      commitPendingEdits,
+      selectCellTarget,
+      setCellValueDirect,
+      updateActiveSheet,
+    };
+
+    const handlePressCell = useCallback((cellId: string, shiftKey: boolean) => {
+      const st = stateRef.current;
+      if (st.activePopover !== 'none') setActivePopover('none');
+
+      if (st.editingCell && st.editingCell !== cellId) {
+        st.commitPendingEdits();
+      } else if (formulaDraftRef.current !== null && st.selectedCell !== cellId) {
+        st.commitPendingEdits();
+      }
+
+      if (shiftKey) {
+        st.selectCellTarget(cellId, true);
+        return;
+      }
+
+      const now = Date.now();
+      const isSecondTap =
+        lastTapRef.current.cellId === cellId && now - lastTapRef.current.time < 450;
+      const alreadySelected = st.selectedCell === cellId && !st.selectionEnd;
+
+      lastTapRef.current = { cellId, time: now };
+
+      if ((alreadySelected || isSecondTap) && !st.readOnly) {
+        const val = st.data[cellId] || '';
+        inlineTextRef.current = val;
+        setInlineText(val);
+        setEditingCell(cellId);
+        return;
+      }
+
+      st.selectCellTarget(cellId, false);
+    }, []);
+
+    const handleChangeInline = useCallback((text: string) => {
+      inlineTextRef.current = text;
+      setInlineText(text);
+    }, []);
+
+    const handleSubmitInline = useCallback(() => {
+      const st = stateRef.current;
+      const current = st.editingCell || st.selectedCell;
+      st.commitPendingEdits();
+      const parsed = parseCellId(current);
+      if (parsed && parsed.row < st.rows) {
+        st.selectCellTarget(`${parsed.col}${parsed.row + 1}`, false);
+      }
+    }, []);
+
+    const handleBlurInline = useCallback(() => {
+      stateRef.current.commitPendingEdits();
+    }, []);
+
+    const handlePressColHeader = useCallback((col: string) => {
+      const st = stateRef.current;
+      st.commitPendingEdits();
+      st.updateActiveSheet((s) => ({
+        ...s,
+        selectedCell: `${col}1`,
+        selectionEnd: `${col}${st.rows}`,
+      }));
+    }, []);
+
+    const handlePressRowHeader = useCallback((rowNum: number) => {
+      const st = stateRef.current;
+      st.commitPendingEdits();
+      const firstCol = st.colLetters[0] || 'A';
+      const lastCol = st.colLetters[st.colLetters.length - 1] || 'Z';
+      st.updateActiveSheet((s) => ({
+        ...s,
+        selectedCell: `${firstCol}${rowNum}`,
+        selectionEnd: `${lastCol}${rowNum}`,
+      }));
+    }, []);
+
+    // --- Formula Bar Handlers ---
+
+    const handleFormulaBarChange = useCallback(
+      (text: string) => {
+        if (readOnly) return;
+        formulaDraftRef.current = text;
+        setFormulaDraft(text);
+        if (editingCell === selectedCell) {
+          inlineTextRef.current = text;
+          setInlineText(text);
+        }
+      },
+      [readOnly, editingCell, selectedCell]
+    );
+
+    const handleFormulaBarSubmit = useCallback(() => {
+      commitPendingEdits();
+      const parsed = parseCellId(selectedCell);
+      if (parsed && parsed.row < rows) {
+        selectCellTarget(`${parsed.col}${parsed.row + 1}`, false);
+      }
+    }, [commitPendingEdits, selectedCell, rows, selectCellTarget]);
+
     // --- Imperative Ref API ---
 
     useImperativeHandle(ref, () => ({
       getCellValue: (cellId: string) => data[cellId] || '',
       getComputedValue: (cellId: string) =>
-        enableFormulas ? computedValues[cellId] ?? evaluateFormula(data[cellId] || '', data, { sheetsByName }) : data[cellId] || '',
+        enableFormulas
+          ? computedValues[cellId] ?? evaluateFormula(data[cellId] || '', data, { sheetsByName })
+          : data[cellId] || '',
       setCellValue: (cellId: string, val: string) => {
         setCellValueDirect(cellId, val, true);
       },
@@ -749,7 +1006,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           (s) => s.id === idOrName || s.name.toLowerCase() === idOrName.toLowerCase()
         );
         if (target) {
-          setEditingCell(null);
+          commitPendingEdits();
           setActiveSheetId(target.id);
         }
       },
@@ -771,90 +1028,12 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       },
     }));
 
-    // --- Cell Tap & Inline Editing ---
-
-    const commitInlineEdit = useCallback(() => {
-      setEditingCell(null);
-      editSnapshotTakenRef.current = false;
-    }, []);
-
-    const handlePressCell = useCallback(
-      (cellId: string, shiftKey: boolean) => {
-        setActivePopover('none');
-        if (editingCell && editingCell !== cellId) {
-          commitInlineEdit();
-        }
-
-        if (shiftKey) {
-          selectCellTarget(cellId, true);
-          return;
-        }
-
-        const now = Date.now();
-        const isSecondTap =
-          lastTapRef.current.cellId === cellId && now - lastTapRef.current.time < 450;
-        const alreadySelected = selectedCell === cellId && !selectionEnd;
-
-        lastTapRef.current = { cellId, time: now };
-
-        if ((alreadySelected || isSecondTap) && !readOnly) {
-          editSnapshotTakenRef.current = false;
-          setInlineText(data[cellId] || '');
-          setEditingCell(cellId);
-          return;
-        }
-
-        selectCellTarget(cellId, false);
-      },
-      [editingCell, commitInlineEdit, selectCellTarget, selectedCell, selectionEnd, readOnly, data]
-    );
-
-    const handleChangeInline = useCallback(
-      (text: string) => {
-        if (!editingCell || readOnly) return;
-        setInlineText(text);
-        const shouldRecord = !editSnapshotTakenRef.current;
-        if (shouldRecord) editSnapshotTakenRef.current = true;
-        setCellValueDirect(editingCell, text, shouldRecord);
-      },
-      [editingCell, readOnly, setCellValueDirect]
-    );
-
-    const handleSubmitInline = useCallback(() => {
-      const current = editingCell || selectedCell;
-      commitInlineEdit();
-      const parsed = parseCellId(current);
-      if (parsed && parsed.row < rows) {
-        selectCellTarget(`${parsed.col}${parsed.row + 1}`, false);
-      }
-    }, [editingCell, selectedCell, commitInlineEdit, rows, selectCellTarget]);
-
-    const handleFormulaBarChange = useCallback(
-      (text: string) => {
-        if (readOnly) return;
-        const shouldRecord = !editSnapshotTakenRef.current;
-        if (shouldRecord) editSnapshotTakenRef.current = true;
-        if (editingCell === selectedCell) {
-          setInlineText(text);
-        }
-        setCellValueDirect(selectedCell, text, shouldRecord);
-      },
-      [readOnly, editingCell, selectedCell, setCellValueDirect]
-    );
-
-    const handleFormulaBarSubmit = useCallback(() => {
-      editSnapshotTakenRef.current = false;
-      const parsed = parseCellId(selectedCell);
-      if (parsed && parsed.row < rows) {
-        selectCellTarget(`${parsed.col}${parsed.row + 1}`, false);
-      }
-    }, [selectedCell, rows, selectCellTarget]);
-
     // --- Formatting Actions ---
 
     const applyFormatToSelection = useCallback(
       (updater: (prevFmt: CellFormat) => CellFormat) => {
         if (readOnly) return;
+        commitPendingEdits();
         const targetIds = getSelectedCellIds(selectedCell, selectionEnd);
         updateActiveSheet((s) => {
           const nextFormats = { ...s.formats };
@@ -864,7 +1043,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           return { ...s, formats: nextFormats };
         }, true);
       },
-      [readOnly, selectedCell, selectionEnd, updateActiveSheet]
+      [readOnly, commitPendingEdits, selectedCell, selectionEnd, updateActiveSheet]
     );
 
     const clearFormattingOnSelection = useCallback(() => {
@@ -885,8 +1064,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       (fnName: string) => {
         setActivePopover('none');
         if (readOnly) return;
+        commitPendingEdits();
 
-        // If user has a multi-cell range selected, place formula right below it (like Google Sheets AutoSum!)
         if (selectionEnd && selectionEnd !== selectedCell && selectionBounds) {
           const rangeStr = formatSelectionLabel(selectedCell, selectionEnd);
           const targetRow = Math.min(rows, selectionBounds.maxRow + 1);
@@ -901,20 +1080,31 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         }
 
         const prefix = fnName === 'TODAY' ? '=TODAY()' : `=${fnName}(`;
-        setCellValueDirect(selectedCell, prefix, true);
-        if (fnName !== 'TODAY') {
+        if (fnName === 'TODAY') {
+          setCellValueDirect(selectedCell, prefix, true);
+        } else {
+          inlineTextRef.current = prefix;
           setInlineText(prefix);
           setEditingCell(selectedCell);
         }
       },
-      [readOnly, selectionEnd, selectionBounds, rows, selectedCell, setCellValueDirect, selectCellTarget]
+      [
+        readOnly,
+        commitPendingEdits,
+        selectionEnd,
+        selectionBounds,
+        rows,
+        selectedCell,
+        setCellValueDirect,
+        selectCellTarget,
+      ]
     );
 
     // --- Sheet Tab Management ---
 
     const handleAddSheet = useCallback(
       (customName?: string) => {
-        setEditingCell(null);
+        commitPendingEdits();
         setActivePopover('none');
         setSheets((prev) => {
           let index = prev.length + 1;
@@ -934,18 +1124,17 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           return [...prev, newSheet];
         });
       },
-      []
+      [commitPendingEdits]
     );
 
     const handleSwitchSheet = useCallback(
       (sheetId: string) => {
         if (sheetId === activeSheetId) return;
-        setEditingCell(null);
+        commitPendingEdits();
         setActivePopover('none');
-        editSnapshotTakenRef.current = false;
         setActiveSheetId(sheetId);
       },
-      [activeSheetId]
+      [activeSheetId, commitPendingEdits]
     );
 
     const handleDuplicateSheet = useCallback((sheetId: string) => {
@@ -998,37 +1187,11 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       setRenamingSheetId(null);
     }, [renamingSheetId, renameText]);
 
-    // --- Header Tap Selection ---
-
-    const handlePressColHeader = useCallback(
-      (col: string) => {
-        setEditingCell(null);
-        updateActiveSheet((s) => ({
-          ...s,
-          selectedCell: `${col}1`,
-          selectionEnd: `${col}${rows}`,
-        }));
-      },
-      [rows, updateActiveSheet]
-    );
-
-    const handlePressRowHeader = useCallback(
-      (rowNum: number) => {
-        setEditingCell(null);
-        const lastCol = colLetters[colLetters.length - 1] || 'Z';
-        updateActiveSheet((s) => ({
-          ...s,
-          selectedCell: `${colLetters[0] || 'A'}${rowNum}`,
-          selectionEnd: `${lastCol}${rowNum}`,
-        }));
-      },
-      [colLetters, updateActiveSheet]
-    );
-
     // --- Name Box Navigation ---
 
     const handleNameBoxSubmit = useCallback(() => {
       setIsNameBoxFocused(false);
+      commitPendingEdits();
       const val = nameBoxText.trim().toUpperCase();
       if (val.includes(':')) {
         const [a, b] = val.split(':');
@@ -1053,6 +1216,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       }
     }, [
       nameBoxText,
+      commitPendingEdits,
       rows,
       colLetters.length,
       updateActiveSheet,
@@ -1121,19 +1285,19 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         }
         if (key === 'ArrowRight' || key === 'Tab') {
           e.preventDefault();
-          if (key === 'Tab' && shift) {
-            nextCol = Math.max(0, anchor.colIndex - 1);
-          } else {
-            nextCol = Math.min(colLetters.length - 1, anchor.colIndex + 1);
-          }
+          nextCol =
+            key === 'Tab' && shift
+              ? Math.max(0, anchor.colIndex - 1)
+              : Math.min(colLetters.length - 1, anchor.colIndex + 1);
           selectCellTarget(`${colIndexToLetter(nextCol)}${nextRow}`, key !== 'Tab' && shift);
           return;
         }
         if (key === 'Enter' || key === 'F2') {
           if (readOnly) return;
           e.preventDefault();
-          editSnapshotTakenRef.current = false;
-          setInlineText(data[selectedCell] || '');
+          const val = data[selectedCell] || '';
+          inlineTextRef.current = val;
+          setInlineText(val);
           setEditingCell(selectedCell);
           return;
         }
@@ -1148,14 +1312,11 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           }, true);
           return;
         }
-        // Start typing directly into selected cell
         if (!ctrl && !e.altKey && key.length === 1 && !readOnly) {
           e.preventDefault();
-          editSnapshotTakenRef.current = true;
-          pushUndoSnapshot(activeSheetId, { data, formats });
+          inlineTextRef.current = key;
           setInlineText(key);
           setEditingCell(selectedCell);
-          setCellValueDirect(selectedCell, key, false);
         }
       },
       [
@@ -1174,10 +1335,6 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         readOnly,
         data,
         updateActiveSheet,
-        pushUndoSnapshot,
-        activeSheetId,
-        formats,
-        setCellValueDirect,
       ]
     );
 
@@ -1189,10 +1346,35 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     );
 
     const totalColsWidth = colLetters.length * scaledCellWidth;
-    const currentRaw = data[selectedCell] || '';
-    const currentComputed = enableFormulas ? computedValues[selectedCell] ?? currentRaw : currentRaw;
 
-    // Quick aggregate stats for multi-cell range selection (like Google Sheets bottom right)
+    const displayedFormulaBarValue =
+      editingCell === selectedCell
+        ? inlineText
+        : formulaDraft !== null
+          ? formulaDraft
+          : data[selectedCell] || '';
+
+    const liveFormulaPreview = useMemo(() => {
+      if (!enableFormulas || !displayedFormulaBarValue.startsWith('=')) return null;
+      if (formulaDraft !== null || editingCell === selectedCell) {
+        return evaluateFormula(displayedFormulaBarValue, data, {
+          sheetsByName,
+          currentSheetName: activeSheet.name,
+        });
+      }
+      return computedValues[selectedCell] ?? displayedFormulaBarValue;
+    }, [
+      enableFormulas,
+      displayedFormulaBarValue,
+      formulaDraft,
+      editingCell,
+      selectedCell,
+      data,
+      sheetsByName,
+      activeSheet.name,
+      computedValues,
+    ]);
+
     const rangeStats = useMemo(() => {
       if (!selectionEnd || selectionEnd === selectedCell) return null;
       const ids = getSelectedCellIds(selectedCell, selectionEnd);
@@ -1213,36 +1395,56 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       return {
         sum: parseFloat(sum.toPrecision(10)),
         avg: parseFloat(avg.toPrecision(6)),
-        count: numCount,
       };
     }, [selectionEnd, selectedCell, computedValues, data]);
 
     const canUndo = (undoMap[activeSheetId]?.length || 0) > 0;
     const canRedo = (redoMap[activeSheetId]?.length || 0) > 0;
 
-    // Render row item for FlatList
+    // Render row item for FlatList — computes row-specific primitives so unaffected rows never re-render!
     const renderGridRow = useCallback(
-      ({ item: rowNum }: { item: number }) => (
-        <GridRow
-          rowNum={rowNum}
-          colLetters={colLetters}
-          cellWidth={scaledCellWidth}
-          cellHeight={scaledCellHeight}
-          data={data}
-          computedValues={computedValues}
-          formats={formats}
-          selectedCell={selectedCell}
-          selectionBounds={selectionBounds}
-          editingCell={editingCell}
-          editingText={inlineText}
-          zoomScale={zoomScale}
-          palette={palette}
-          onPressCell={handlePressCell}
-          onChangeInline={handleChangeInline}
-          onSubmitInline={handleSubmitInline}
-          onBlurInline={commitInlineEdit}
-        />
-      ),
+      ({ item: rowNum }: { item: number }) => {
+        const selectedCol =
+          selectedParsed && selectedParsed.row === rowNum ? selectedParsed.colIndex : -1;
+        const editingCol =
+          editingParsed && editingParsed.row === rowNum ? editingParsed.colIndex : -1;
+        const rowEditingText = editingCol !== -1 ? inlineText : '';
+
+        const inRange =
+          selectionBounds !== null &&
+          rowNum >= selectionBounds.minRow &&
+          rowNum <= selectionBounds.maxRow;
+
+        let rangeRowEdgeMask = 0;
+        if (inRange && selectionBounds) {
+          if (rowNum === selectionBounds.minRow) rangeRowEdgeMask |= EDGE_TOP;
+          if (rowNum === selectionBounds.maxRow) rangeRowEdgeMask |= EDGE_BOTTOM;
+        }
+
+        return (
+          <GridRow
+            rowNum={rowNum}
+            colLetters={colLetters}
+            cellWidth={scaledCellWidth}
+            cellHeight={scaledCellHeight}
+            data={data}
+            computedValues={computedValues}
+            formats={formats}
+            selectedCol={selectedCol}
+            editingCol={editingCol}
+            editingText={rowEditingText}
+            rangeMinCol={inRange && selectionBounds ? selectionBounds.minCol : -1}
+            rangeMaxCol={inRange && selectionBounds ? selectionBounds.maxCol : -1}
+            rangeRowEdgeMask={rangeRowEdgeMask}
+            zoomScale={zoomScale}
+            palette={palette}
+            onPressCell={handlePressCell}
+            onChangeInline={handleChangeInline}
+            onSubmitInline={handleSubmitInline}
+            onBlurInline={handleBlurInline}
+          />
+        );
+      },
       [
         colLetters,
         scaledCellWidth,
@@ -1250,16 +1452,16 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         data,
         computedValues,
         formats,
-        selectedCell,
-        selectionBounds,
-        editingCell,
+        selectedParsed,
+        editingParsed,
         inlineText,
+        selectionBounds,
         zoomScale,
         palette,
         handlePressCell,
         handleChangeInline,
         handleSubmitInline,
-        commitInlineEdit,
+        handleBlurInline,
       ]
     );
 
@@ -1297,7 +1499,6 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 { backgroundColor: palette.toolbarPillBg },
               ]}
             >
-              {/* Undo / Redo */}
               <TouchableOpacity
                 onPress={handleUndo}
                 disabled={!canUndo}
@@ -1317,7 +1518,6 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
               <View style={[styles.toolDivider, { backgroundColor: palette.toolbarDivider }]} />
 
-              {/* Zoom */}
               <TouchableOpacity
                 onPress={() => setActivePopover(activePopover === 'zoom' ? 'none' : 'zoom')}
                 style={styles.toolDropdownBtn}
@@ -1329,7 +1529,6 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
               <View style={[styles.toolDivider, { backgroundColor: palette.toolbarDivider }]} />
 
-              {/* Number Formatting: $  %  .0<-  .00-> */}
               <TouchableOpacity
                 onPress={() =>
                   applyFormatToSelection((f) => ({
@@ -1416,7 +1615,6 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
               <View style={[styles.toolDivider, { backgroundColor: palette.toolbarDivider }]} />
 
-              {/* Font Size - [10] + */}
               <View style={styles.fontSizeGroup}>
                 <TouchableOpacity
                   onPress={() =>
@@ -1449,7 +1647,6 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
               <View style={[styles.toolDivider, { backgroundColor: palette.toolbarDivider }]} />
 
-              {/* Bold, Italic, Strikethrough, Text Color, Fill Color */}
               <TouchableOpacity
                 onPress={() => applyFormatToSelection((f) => ({ ...f, bold: !f.bold }))}
                 style={[
@@ -1554,7 +1751,6 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
               <View style={[styles.toolDivider, { backgroundColor: palette.toolbarDivider }]} />
 
-              {/* Borders & Alignment */}
               <TouchableOpacity
                 onPress={() =>
                   applyFormatToSelection((f) => ({
@@ -1615,7 +1811,6 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
               <View style={[styles.toolDivider, { backgroundColor: palette.toolbarDivider }]} />
 
-              {/* Insert Function Sigma */}
               <TouchableOpacity
                 onPress={() =>
                   setActivePopover(activePopover === 'functions' ? 'none' : 'functions')
@@ -1641,7 +1836,6 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 </Text>
               </TouchableOpacity>
 
-              {/* Clear formatting */}
               <TouchableOpacity
                 onPress={clearFormattingOnSelection}
                 style={styles.toolBtn}
@@ -1688,14 +1882,16 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
             <TextInput
               ref={formulaInputRef}
-              value={currentRaw}
+              value={displayedFormulaBarValue}
               onChangeText={handleFormulaBarChange}
               onFocus={() => {
-                editSnapshotTakenRef.current = false;
+                const raw = data[selectedCell] || '';
+                formulaDraftRef.current = raw;
+                setFormulaDraft(raw);
                 setIsFormulaBarFocused(true);
               }}
               onBlur={() => {
-                editSnapshotTakenRef.current = false;
+                commitPendingEdits();
                 setIsFormulaBarFocused(false);
               }}
               onSubmitEditing={handleFormulaBarSubmit}
@@ -1710,7 +1906,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               ]}
             />
 
-            {enableFormulas && currentRaw.startsWith('=') && (
+            {liveFormulaPreview !== null && (
               <View
                 style={[
                   styles.formulaResultPill,
@@ -1721,7 +1917,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                   numberOfLines={1}
                   style={[styles.formulaResultText, { color: palette.toolbarActiveText }]}
                 >
-                  = {currentComputed}
+                  = {liveFormulaPreview}
                 </Text>
               </View>
             )}
@@ -1730,11 +1926,11 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
         {/* 3. Main Scalable Grid with Pinned Column Letters (A-Z) & Row Numbers (1-50) */}
         <View style={styles.gridArea}>
-          {/* Left Pinned Column: Corner + Row Numbers 1..50 */}
+          {/* Left Pinned Column: Corner + Memoized Row Numbers 1..50 */}
           <View style={[styles.rowHeaderCol, { width: scaledHeaderWidth }]}>
-            {/* Top-left corner */}
             <Pressable
               onPress={() => {
+                commitPendingEdits();
                 const lastCol = colLetters[colLetters.length - 1] || 'Z';
                 updateActiveSheet((s) => ({
                   ...s,
@@ -1753,48 +1949,27 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               ]}
             />
 
-            {/* Vertical Row Headers synced with FlatList */}
             <ScrollView
               ref={rowHeaderScrollRef}
               scrollEnabled={false}
               showsVerticalScrollIndicator={false}
               contentContainerStyle={styles.gridVerticalPadding}
             >
-              {rowIndices.map((rowNum) => {
-                const isRowActive =
-                  selectionBounds !== null &&
-                  rowNum >= selectionBounds.minRow &&
-                  rowNum <= selectionBounds.maxRow;
-                return (
-                  <Pressable
-                    key={rowNum}
-                    onPress={() => handlePressRowHeader(rowNum)}
-                    style={[
-                      styles.rowHeaderCell,
-                      {
-                        width: scaledHeaderWidth,
-                        height: scaledCellHeight,
-                        backgroundColor: isRowActive ? palette.activeHeaderBg : palette.headerBg,
-                        borderColor: palette.gridBorder,
-                      },
-                      isRowActive && {
-                        borderRightColor: palette.selectionBorder,
-                        borderRightWidth: 2,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.headerText,
-                        { color: isRowActive ? palette.activeHeaderText : palette.headerText },
-                        isRowActive && { fontWeight: '700' },
-                      ]}
-                    >
-                      {rowNum}
-                    </Text>
-                  </Pressable>
-                );
-              })}
+              {rowIndices.map((rowNum) => (
+                <RowHeaderCell
+                  key={rowNum}
+                  rowNum={rowNum}
+                  width={scaledHeaderWidth}
+                  height={scaledCellHeight}
+                  isActive={
+                    selectionBounds !== null &&
+                    rowNum >= selectionBounds.minRow &&
+                    rowNum <= selectionBounds.maxRow
+                  }
+                  palette={palette}
+                  onPressRow={handlePressRowHeader}
+                />
+              ))}
             </ScrollView>
           </View>
 
@@ -1807,55 +1982,34 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             style={styles.horizontalScroll}
           >
             <View style={{ width: totalColsWidth, flex: 1 }}>
-              {/* Pinned Column Headers A..Z */}
               <View style={styles.row}>
-                {colLetters.map((col, colIdx) => {
-                  const isColActive =
-                    selectionBounds !== null &&
-                    colIdx >= selectionBounds.minCol &&
-                    colIdx <= selectionBounds.maxCol;
-                  return (
-                    <Pressable
-                      key={col}
-                      onPress={() => handlePressColHeader(col)}
-                      style={[
-                        styles.colHeaderCell,
-                        {
-                          width: scaledCellWidth,
-                          height: scaledCellHeight,
-                          backgroundColor: isColActive ? palette.activeHeaderBg : palette.headerBg,
-                          borderColor: palette.gridBorder,
-                        },
-                        isColActive && {
-                          borderBottomColor: palette.selectionBorder,
-                          borderBottomWidth: 2,
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.headerText,
-                          { color: isColActive ? palette.activeHeaderText : palette.headerText },
-                          isColActive && { fontWeight: '700' },
-                        ]}
-                      >
-                        {col}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
+                {colLetters.map((col, colIdx) => (
+                  <ColHeaderCell
+                    key={col}
+                    col={col}
+                    width={scaledCellWidth}
+                    height={scaledCellHeight}
+                    isActive={
+                      selectionBounds !== null &&
+                      colIdx >= selectionBounds.minCol &&
+                      colIdx <= selectionBounds.maxCol
+                    }
+                    palette={palette}
+                    onPressCol={handlePressColHeader}
+                  />
+                ))}
               </View>
 
-              {/* Virtualized Scalable Grid Rows */}
               <FlatList
                 ref={flatListRef}
                 data={rowIndices}
                 keyExtractor={(item) => String(item)}
                 renderItem={renderGridRow}
                 getItemLayout={getRowLayout}
-                initialNumToRender={28}
-                maxToRenderPerBatch={20}
-                windowSize={9}
+                initialNumToRender={22}
+                maxToRenderPerBatch={10}
+                updateCellsBatchingPeriod={16}
+                windowSize={5}
                 removeClippedSubviews={Platform.OS !== 'web'}
                 showsVerticalScrollIndicator={true}
                 bounces={false}
@@ -1873,7 +2027,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           </ScrollView>
         </View>
 
-        {/* 4. Bottom Google Sheets Tab Bar (+, ≡, Sheet1 ▾, Sheet2, ...) */}
+        {/* 4. Bottom Google Sheets Tab Bar */}
         {showSheetTabs && (
           <View
             style={[
@@ -1961,7 +2115,6 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               </ScrollView>
             </View>
 
-            {/* Range Aggregate Pill (Sum / Avg) */}
             {rangeStats && (
               <View
                 style={[
@@ -1979,8 +2132,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           </View>
         )}
 
-        {/* --- Popovers / Menus --- */}
-
+        {/* Popovers / Menus */}
         {activePopover !== 'none' && (
           <Modal
             transparent
@@ -2002,7 +2154,6 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 ]}
                 onPress={(e) => e.stopPropagation()}
               >
-                {/* Zoom Picker */}
                 {activePopover === 'zoom' && (
                   <View>
                     <Text style={[styles.popoverTitle, { color: palette.cellText }]}>
@@ -2036,7 +2187,6 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                   </View>
                 )}
 
-                {/* Color Picker (Text or Fill) */}
                 {(activePopover === 'textColor' || activePopover === 'fillColor') && (
                   <View style={{ width: 256 }}>
                     <View style={styles.popoverHeaderRow}>
@@ -2079,7 +2229,6 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                   </View>
                 )}
 
-                {/* Insert Function Catalog */}
                 {activePopover === 'functions' && (
                   <View style={{ width: 290, maxHeight: 360 }}>
                     <Text style={[styles.popoverTitle, { color: palette.cellText }]}>
@@ -2107,7 +2256,6 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                   </View>
                 )}
 
-                {/* All Sheets Switcher */}
                 {activePopover === 'sheetList' && (
                   <View style={{ width: 220 }}>
                     <Text style={[styles.popoverTitle, { color: palette.cellText }]}>
@@ -2143,7 +2291,6 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                   </View>
                 )}
 
-                {/* Sheet Tab Context Menu */}
                 {activePopover === 'sheetMenu' && menuSheetId && (
                   <View style={{ width: 200 }}>
                     <Text style={[styles.popoverTitle, { color: palette.cellText }]}>
@@ -2204,7 +2351,6 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           </Modal>
         )}
 
-        {/* Sheet Rename Modal */}
         {renamingSheetId && (
           <Modal
             transparent
@@ -2444,6 +2590,9 @@ const styles = StyleSheet.create({
   headerText: {
     fontSize: 11.5,
     fontWeight: '500',
+  },
+  headerTextBold: {
+    fontWeight: '700',
   },
   gridVerticalPadding: {
     paddingBottom: 24,
