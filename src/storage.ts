@@ -1,9 +1,10 @@
-import { SheetData } from './types';
+import { SheetData, ThemeMode } from './types';
 
 export interface PersistedWorkbook {
   sheets: SheetData[];
   activeSheetId: string;
   zoom?: number;
+  themeMode?: ThemeMode;
 }
 
 const memoryStore = new Map<string, PersistedWorkbook>();
@@ -60,10 +61,8 @@ export function loadWorkbook(key: string | null | undefined): PersistedWorkbook 
 export function saveWorkbook(key: string | null | undefined, state: PersistedWorkbook): void {
   if (!key) return;
 
-  // Instant in-memory update for navigation tab switches
   memoryStore.set(key, state);
 
-  // Debounce JSON serialization + localStorage write so UI never stutters
   const existing = pendingTimers.get(key);
   if (existing) clearTimeout(existing);
 

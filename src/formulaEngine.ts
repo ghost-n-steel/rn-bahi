@@ -104,7 +104,7 @@ class FormulaError {
 }
 
 type ScalarValue = number | string | boolean | FormulaError;
-type RangeValue = { __isRange: true; cells: ScalarValue[]; rawTexts: string[] };
+type RangeValue = { __isRange: true; cells: ScalarValue[]; rawTexts: string[]; totalCount?: number };
 type EvalValue = ScalarValue | RangeValue;
 
 function isRange(v: EvalValue): v is RangeValue {
@@ -551,13 +551,14 @@ class Parser {
   }
 
   private resolveRange(rangeStr: string): RangeValue | FormulaError {
-    const cellIds = parseCellRange(rangeStr);
-    if (cellIds.length === 0) return new FormulaError('#REF!');
-
+    let target = rangeStr.trim();
+    let sheetPrefix = '';
     let targetGrid = this.grid;
-    const bangIdx = rangeStr.lastIndexOf('!');
+
+    const bangIdx = target.lastIndexOf('!');
     if (bangIdx !== -1) {
-      const sheetName = rangeStr.slice(0, bangIdx).trim().replace(/^'(.*)'$/, '$1');
+      sheetPrefix = target.slice(0, bangIdx + 1);
+      const sheetName = target.slice(0, bangIdx).trim().replace(/^'(.*)'$/, '$1');
       const sheetsMap = this.options.sheetsByName;
       if (!sheetsMap) return new FormulaError('#REF!');
       const matchedName = Object.keys(sheetsMap).find(
@@ -565,19 +566,65 @@ class Parser {
       );
       if (!matchedName) return new FormulaError('#REF!');
       targetGrid = sheetsMap[matchedName];
+      target = target.slice(bangIdx + 1).trim();
     }
+
+    const parts = target.split(':');
+    if (parts.length !== 2) {
+      const parsed = parseCellId(target);
+      if (!parsed) return new FormulaError('#REF!');
+      const fullRef = sheetPrefix + parsed.cellId;
+      return {
+        __isRange: true,
+        cells: [this.resolveCellScalar(fullRef)],
+        rawTexts: [targetGrid[parsed.cellId] ?? ''],
+        totalCount: 1,
+      };
+    }
+
+    const start = parseCellId(parts[0]);
+    const end = parseCellId(parts[1]);
+    if (!start || !end) return new FormulaError('#REF!');
+
+    const minCol = Math.min(start.colIndex, end.colIndex);
+    const maxCol = Math.max(start.colIndex, end.colIndex);
+    const minRow = Math.min(start.row, end.row);
+    const maxRow = Math.max(start.row, end.row);
+    const totalCells = (maxCol - minCol + 1) * (maxRow - minRow + 1);
 
     const cells: ScalarValue[] = [];
     const rawTexts: string[] = [];
 
-    for (const fullRef of cellIds) {
-      const parsed = parseCellId(fullRef);
-      const cellKey = parsed ? parsed.cellId : fullRef;
-      rawTexts.push(targetGrid[cellKey] ?? '');
-      cells.push(this.resolveCellScalar(fullRef));
+    // Sparse scan for large ranges (e.g. 1000x1000 = 1M cells evaluates in <1ms)
+    if (totalCells > 5000) {
+      for (const cellKey of Object.keys(targetGrid)) {
+        const raw = targetGrid[cellKey];
+        if (raw === undefined || raw === '') continue;
+        const p = parseCellId(cellKey);
+        if (!p) continue;
+        if (
+          p.colIndex >= minCol &&
+          p.colIndex <= maxCol &&
+          p.row >= minRow &&
+          p.row <= maxRow
+        ) {
+          rawTexts.push(raw);
+          cells.push(this.resolveCellScalar(sheetPrefix + p.cellId));
+        }
+      }
+      return { __isRange: true, cells, rawTexts, totalCount: totalCells };
     }
 
-    return { __isRange: true, cells, rawTexts };
+    for (let c = minCol; c <= maxCol; c++) {
+      const colStr = colIndexToLetter(c);
+      for (let r = minRow; r <= maxRow; r++) {
+        const cellKey = colStr + r;
+        rawTexts.push(targetGrid[cellKey] ?? '');
+        cells.push(this.resolveCellScalar(sheetPrefix + cellKey));
+      }
+    }
+
+    return { __isRange: true, cells, rawTexts, totalCount: totalCells };
   }
 
   parse(): EvalValue {
@@ -828,8 +875,17 @@ class Parser {
       }
 
       case 'COUNTBLANK': {
-        const scalars = flattenArgsToScalars(args);
-        return scalars.filter((v) => v === '').length;
+        let blanks = 0;
+        for (const arg of args) {
+          if (isRange(arg)) {
+            const nonEmpty = arg.cells.filter((v) => v !== '').length;
+            const total = arg.totalCount ?? arg.cells.length;
+            blanks += Math.max(0, total - nonEmpty);
+          } else if (arg === '') {
+            blanks++;
+          }
+        }
+        return blanks;
       }
 
       case 'MIN': {

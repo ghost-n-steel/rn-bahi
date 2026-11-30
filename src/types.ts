@@ -26,14 +26,16 @@ export interface SheetData {
   name: string;
   data: CellGrid;
   formats: CellFormatMap;
+  rowCount?: number;
+  colCount?: number;
   selectedCell?: string;
   selectionEnd?: string;
 }
 
 export interface BahiSpreadsheetProps {
-  /** Number of rows in the spreadsheet (default: 50) */
+  /** Initial number of rows per sheet (default: 50) */
   rows?: number;
-  /** Number of columns or custom column letters (default: 26, i.e. A-Z) */
+  /** Initial number of columns or custom column letters (default: 26, i.e. A-Z) */
   columns?: number | string[];
   /** Initial grid state for Sheet1 (e.g. { A1: 'Item', B1: 'Cost' }) */
   initialData?: CellGrid;
@@ -45,15 +47,17 @@ export interface BahiSpreadsheetProps {
   onSheetsChange?: (sheets: SheetData[], activeSheetId: string) => void;
   /** Callback fired when a cell is selected */
   onSelectCell?: (cellId: string, rawValue: string, computedValue: string) => void;
+  /** Callback fired when user toggles light/dark theme */
+  onThemeChange?: (theme: ThemeMode) => void;
   /** Enable formula evaluation (SUM, AVG, IF, etc.) (default: true) */
   enableFormulas?: boolean;
-  /** Accent color for active cell selection border and highlights (default: '#1a73e8') */
+  /** Accent color for active cell selection border and highlights (default: '#4f46e5') */
   accentColor?: string;
-  /** Width in pixels for individual data cells (default: 100) */
+  /** Width in pixels for individual data cells (default: 108) */
   cellWidth?: number;
-  /** Height in pixels for individual rows (default: 28) */
+  /** Height in pixels for individual rows (default: 32) */
   cellHeight?: number;
-  /** Width in pixels for row numbers index column (default: 46) */
+  /** Width in pixels for row numbers index column (default: 52) */
   headerWidth?: number;
   /** Show top formatting toolbar (default: true) */
   showToolbar?: boolean;
@@ -61,6 +65,8 @@ export interface BahiSpreadsheetProps {
   showFormulaBar?: boolean;
   /** Show bottom sheet tabs bar (default: true) */
   showSheetTabs?: boolean;
+  /** Show built-in single-icon Light/Dark theme toggle in toolbar (default: true) */
+  showThemeToggle?: boolean;
   /**
    * Storage key to persist workbook across tab switches / remounts.
    * Set to null to disable persistence. (default: 'rn-bahi-workbook-v1')
@@ -99,6 +105,10 @@ export interface BahiSpreadsheetRef {
   undo: () => void;
   /** Redo last undone edit on the active sheet */
   redo: () => void;
+  /** Add rows to active sheet */
+  addRows: (count?: number) => void;
+  /** Add columns to active sheet */
+  addColumns: (count?: number) => void;
   /** Get all sheets in workbook */
   getSheets: () => SheetData[];
   /** Switch active sheet by id or name */

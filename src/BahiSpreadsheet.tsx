@@ -38,6 +38,7 @@ import {
   CellGrid,
   SheetData,
   TextAlign,
+  ThemeMode,
 } from './types';
 
 interface HistorySnapshot {
@@ -58,6 +59,9 @@ const EDGE_BOTTOM = 2;
 const EDGE_LEFT = 4;
 const EDGE_RIGHT = 8;
 
+const OVERSCAN_COLS = 3;
+const OVERSCAN_ROWS = 14;
+
 function getSelectionBounds(startId: string, endId?: string): SelectionBounds | null {
   const s = parseCellId(startId);
   if (!s) return null;
@@ -74,6 +78,8 @@ function getSelectionBounds(startId: string, endId?: string): SelectionBounds | 
 function getSelectedCellIds(startId: string, endId?: string): string[] {
   const bounds = getSelectionBounds(startId, endId);
   if (!bounds) return [startId];
+  const total = (bounds.maxCol - bounds.minCol + 1) * (bounds.maxRow - bounds.minRow + 1);
+  if (total > 10000) return [startId];
   const ids: string[] = [];
   for (let c = bounds.minCol; c <= bounds.maxCol; c++) {
     const col = colIndexToLetter(c);
@@ -95,8 +101,9 @@ function formatSelectionLabel(startId: string, endId?: string): string {
 
 interface PaletteTheme {
   bg: string;
-  toolbarWrapperBg: string;
-  toolbarPillBg: string;
+  toolbarBg: string;
+  toolbarBtnBg: string;
+  toolbarBorder: string;
   toolbarDivider: string;
   toolbarIcon: string;
   toolbarActiveBg: string;
@@ -116,12 +123,31 @@ interface PaletteTheme {
   errorText: string;
   sheetBarBg: string;
   sheetTabActiveBg: string;
+  sheetTabInactiveBg: string;
   sheetTabActiveText: string;
   sheetTabText: string;
+  emeraldAccent: string;
   popoverBg: string;
   inputBg: string;
   mutedText: string;
+  helpBg: string;
+  helpBorder: string;
+  helpTitle: string;
 }
+
+// --- Crisp Vector-Style Alignment Icon ---
+const AlignIcon = memo(({ type, color }: { type: TextAlign; color: string }) => {
+  const alignItems =
+    type === 'left' ? 'flex-start' : type === 'center' ? 'center' : 'flex-end';
+  return (
+    <View style={[styles.alignIconWrap, { alignItems }]}>
+      <View style={[styles.alignLineLong, { backgroundColor: color }]} />
+      <View style={[styles.alignLineShort, { backgroundColor: color }]} />
+      <View style={[styles.alignLineLong, { backgroundColor: color }]} />
+    </View>
+  );
+});
+AlignIcon.displayName = 'AlignIcon';
 
 // --- Memoized Column & Row Header Cells ---
 
@@ -153,6 +179,7 @@ const ColHeaderCell = memo(
       ]}
     >
       <Text
+        numberOfLines={1}
         style={[
           styles.headerText,
           { color: isActive ? palette.activeHeaderText : palette.headerText },
@@ -195,6 +222,7 @@ const RowHeaderCell = memo(
       ]}
     >
       <Text
+        numberOfLines={1}
         style={[
           styles.headerText,
           { color: isActive ? palette.activeHeaderText : palette.headerText },
@@ -227,7 +255,7 @@ interface GridCellProps {
   palette: PaletteTheme;
   onPressCell: (cellId: string, shiftKey: boolean) => void;
   onChangeInline: (text: string) => void;
-  onSubmitInline: () => void;
+  onInlineKeyAction: (key: string, shiftKey: boolean) => void;
   onBlurInline: () => void;
 }
 
@@ -248,11 +276,12 @@ const GridCell = memo(
     palette,
     onPressCell,
     onChangeInline,
-    onSubmitInline,
+    onInlineKeyAction,
     onBlurInline,
   }: GridCellProps) => {
     const isFormula = rawText.startsWith('=');
     const isErrorVal = displayText.startsWith('#');
+    const enterHandledRef = useRef(false);
 
     const isNumeric =
       !cellFormat?.align &&
@@ -262,7 +291,7 @@ const GridCell = memo(
 
     const textAlign: TextAlign = cellFormat?.align || (isNumeric ? 'right' : 'left');
     const baseFontSize = cellFormat?.fontSize ?? 10;
-    const scaledFontSize = Math.max(8, Math.round(baseFontSize * 1.25 * zoomScale));
+    const scaledFontSize = Math.max(9, Math.round(baseFontSize * 1.3 * zoomScale));
 
     const bgColor = cellFormat?.bgColor
       ? cellFormat.bgColor
@@ -329,10 +358,32 @@ const GridCell = memo(
             autoFocus
             value={editingText}
             onChangeText={onChangeInline}
-            onSubmitEditing={onSubmitInline}
-            onBlur={onBlurInline}
+            onKeyPress={(e: any) => {
+              const key = e?.nativeEvent?.key;
+              if (key === 'Enter' || key === 'Tab' || key === 'Escape') {
+                e?.preventDefault?.();
+                e?.stopPropagation?.();
+                enterHandledRef.current = true;
+                onInlineKeyAction(key, Boolean(e?.nativeEvent?.shiftKey));
+              }
+            }}
+            onSubmitEditing={() => {
+              if (enterHandledRef.current) {
+                enterHandledRef.current = false;
+                return;
+              }
+              onInlineKeyAction('Enter', false);
+            }}
+            onBlur={() => {
+              if (enterHandledRef.current) {
+                enterHandledRef.current = false;
+                return;
+              }
+              onBlurInline();
+            }}
             autoCapitalize="none"
             autoCorrect={false}
+            returnKeyType="next"
             style={[
               styles.inlineInput,
               {
@@ -383,33 +434,37 @@ const GridCell = memo(
 
 GridCell.displayName = 'GridCell';
 
-// --- Memoized Grid Row (receives ONLY row-scoped selection props!) ---
+// --- Memoized 2D-Virtualized Grid Row ---
 
 interface GridRowProps {
   rowNum: number;
+  visibleColStart: number;
+  visibleColEnd: number;
   colLetters: string[];
   cellWidth: number;
   cellHeight: number;
   data: CellGrid;
   computedValues: Record<string, string>;
   formats: CellFormatMap;
-  selectedCol: number; // -1 if active cell is not on this row
-  editingCol: number; // -1 if editing cell is not on this row
-  editingText: string; // '' if editing cell is not on this row
-  rangeMinCol: number; // -1 if this row is not inside range
+  selectedCol: number;
+  editingCol: number;
+  editingText: string;
+  rangeMinCol: number;
   rangeMaxCol: number;
-  rangeRowEdgeMask: number; // EDGE_TOP | EDGE_BOTTOM for this row
+  rangeRowEdgeMask: number;
   zoomScale: number;
   palette: PaletteTheme;
   onPressCell: (cellId: string, shiftKey: boolean) => void;
   onChangeInline: (text: string) => void;
-  onSubmitInline: () => void;
+  onInlineKeyAction: (key: string, shiftKey: boolean) => void;
   onBlurInline: () => void;
 }
 
 const GridRow = memo(
   ({
     rowNum,
+    visibleColStart,
+    visibleColEnd,
     colLetters,
     cellWidth,
     cellHeight,
@@ -426,14 +481,18 @@ const GridRow = memo(
     palette,
     onPressCell,
     onChangeInline,
-    onSubmitInline,
+    onInlineKeyAction,
     onBlurInline,
   }: GridRowProps) => {
     const rowInRange = rangeMinCol !== -1;
+    const leftSpacerWidth = visibleColStart * cellWidth;
+    const slicedCols = colLetters.slice(visibleColStart, visibleColEnd + 1);
 
     return (
       <View style={styles.row}>
-        {colLetters.map((col, colIdx) => {
+        {leftSpacerWidth > 0 && <View style={{ width: leftSpacerWidth, height: cellHeight }} />}
+        {slicedCols.map((col, offsetIdx) => {
+          const colIdx = visibleColStart + offsetIdx;
           const cellId = `${col}${rowNum}`;
           const rawVal = data[cellId] || '';
           const compVal = computedValues[cellId] ?? rawVal;
@@ -469,7 +528,7 @@ const GridRow = memo(
               palette={palette}
               onPressCell={onPressCell}
               onChangeInline={onChangeInline}
-              onSubmitInline={onSubmitInline}
+              onInlineKeyAction={onInlineKeyAction}
               onBlurInline={onBlurInline}
             />
           );
@@ -493,14 +552,16 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       onChange,
       onSheetsChange,
       onSelectCell,
+      onThemeChange,
       enableFormulas = true,
-      accentColor = '#1a73e8',
-      cellWidth = 96,
-      cellHeight = 26,
-      headerWidth = 46,
+      accentColor,
+      cellWidth = 108,
+      cellHeight = 32,
+      headerWidth = 52,
       showToolbar = true,
       showFormulaBar = true,
       showSheetTabs = true,
+      showThemeToggle = true,
       persistKey = 'rn-bahi-workbook-v1',
       style,
       readOnly = false,
@@ -509,13 +570,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     }: BahiSpreadsheetProps,
     ref: React.Ref<BahiSpreadsheetRef>
   ) => {
-    const darkMode = isDark || theme === 'dark';
-
-    const colLetters = useMemo(() => {
-      if (Array.isArray(columns)) return columns;
-      const count = Math.max(1, columns);
-      return Array.from({ length: count }, (_, i) => colIndexToLetter(i));
-    }, [columns]);
+    const initialThemeProp: ThemeMode = isDark || theme === 'dark' ? 'dark' : 'light';
+    const defaultColCount = Array.isArray(columns) ? columns.length : Math.max(1, columns);
 
     // Initialize workbook from persisted store -> initialSheets -> initialData
     const initialWorkbook = useMemo(() => {
@@ -529,10 +585,13 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             ...s,
             data: s.data || {},
             formats: s.formats || {},
+            rowCount: s.rowCount ?? rows,
+            colCount: s.colCount ?? defaultColCount,
             selectedCell: s.selectedCell || 'A1',
           })),
           activeSheetId: initialSheets[0].id,
           zoom: 100,
+          themeMode: initialThemeProp,
         };
       }
       const firstSheet: SheetData = {
@@ -540,12 +599,15 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         name: 'Sheet1',
         data: initialData || {},
         formats: {},
+        rowCount: rows,
+        colCount: defaultColCount,
         selectedCell: 'A1',
       };
       return {
         sheets: [firstSheet],
         activeSheetId: firstSheet.id,
         zoom: 100,
+        themeMode: initialThemeProp,
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
@@ -553,12 +615,23 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     const [sheets, setSheets] = useState<SheetData[]>(initialWorkbook.sheets);
     const [activeSheetId, setActiveSheetId] = useState<string>(initialWorkbook.activeSheetId);
     const [zoom, setZoom] = useState<number>(initialWorkbook.zoom || 100);
+    const [themeMode, setThemeMode] = useState<ThemeMode>(
+      initialWorkbook.themeMode || initialThemeProp
+    );
+
+    // Sync if parent explicitly changes theme/isDark props
+    useEffect(() => {
+      if (isDark) setThemeMode('dark');
+    }, [isDark]);
+
+    const darkMode = themeMode === 'dark';
+    const resolvedAccent = accentColor || (darkMode ? '#6366f1' : '#4f46e5');
 
     // Undo/Redo stacks keyed by sheetId
     const [undoMap, setUndoMap] = useState<Record<string, HistorySnapshot[]>>({});
     const [redoMap, setRedoMap] = useState<Record<string, HistorySnapshot[]>>({});
 
-    // Local editing draft state (keeps keystrokes fast without re-rendering grid!)
+    // Local editing draft state
     const [editingCell, setEditingCell] = useState<string | null>(null);
     const [inlineText, setInlineText] = useState<string>('');
     const [formulaDraft, setFormulaDraft] = useState<string | null>(null);
@@ -566,15 +639,35 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     const [isNameBoxFocused, setIsNameBoxFocused] = useState<boolean>(false);
     const [isFormulaBarFocused, setIsFormulaBarFocused] = useState<boolean>(false);
 
+    // Vicharhub-style collapsible Formulas Help banner & quick row adder
+    const [showFormulasHelp, setShowFormulasHelp] = useState<boolean>(false);
+    const [rowsToAddText, setRowsToAddText] = useState<string>('10');
+
     // Popover / Menu states
     const [activePopover, setActivePopover] = useState<
-      'none' | 'zoom' | 'textColor' | 'fillColor' | 'functions' | 'sheetList' | 'sheetMenu'
+      'none' | 'zoom' | 'textColor' | 'fillColor' | 'sheetList' | 'sheetMenu' | 'csvModal'
     >('none');
+    const [csvExportText, setCsvExportText] = useState<string>('');
     const [menuSheetId, setMenuSheetId] = useState<string | null>(null);
     const [renamingSheetId, setRenamingSheetId] = useState<string | null>(null);
     const [renameText, setRenameText] = useState<string>('');
 
-    // Refs for scrolling & sync
+    // 2D Virtualization viewport & window states
+    const [gridSize, setGridSize] = useState<{ width: number; height: number }>({
+      width: 960,
+      height: 600,
+    });
+    const [colWindow, setColWindow] = useState<{ start: number; end: number }>({
+      start: 0,
+      end: Math.min(defaultColCount - 1, 16),
+    });
+    const [rowWindow, setRowWindow] = useState<{ start: number; end: number }>({
+      start: 0,
+      end: Math.min(rows - 1, 36),
+    });
+
+    // Refs
+    const containerRef = useRef<any>(null);
     const flatListRef = useRef<FlatList<number>>(null);
     const rowHeaderScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
     const horizontalScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -582,10 +675,33 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     const lastTapRef = useRef<{ cellId: string; time: number }>({ cellId: '', time: 0 });
     const inlineTextRef = useRef<string>('');
     const formulaDraftRef = useRef<string | null>(null);
+    const formulaEnterHandledRef = useRef<boolean>(false);
+    const scrollXRef = useRef<number>(0);
+    const scrollYRef = useRef<number>(0);
 
     const activeSheet = useMemo(
       () => sheets.find((s) => s.id === activeSheetId) || sheets[0],
       [sheets, activeSheetId]
+    );
+
+    const currentRows = activeSheet.rowCount ?? rows;
+    const currentCols = activeSheet.colCount ?? defaultColCount;
+
+    const colLetters = useMemo(() => {
+      if (Array.isArray(columns)) {
+        if (currentCols <= columns.length) return columns.slice(0, currentCols);
+        const extra = Array.from(
+          { length: currentCols - columns.length },
+          (_, i) => colIndexToLetter(columns.length + i)
+        );
+        return [...columns, ...extra];
+      }
+      return Array.from({ length: currentCols }, (_, i) => colIndexToLetter(i));
+    }, [columns, currentCols]);
+
+    const rowIndices = useMemo(
+      () => Array.from({ length: currentRows }, (_, i) => i + 1),
+      [currentRows]
     );
 
     const selectedCell = activeSheet.selectedCell || 'A1';
@@ -593,13 +709,35 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     const data = activeSheet.data;
     const formats = activeSheet.formats;
 
+    const zoomScale = zoom / 100;
+    const scaledCellWidth = Math.round(cellWidth * zoomScale);
+    const scaledCellHeight = Math.round(cellHeight * zoomScale);
+    const scaledHeaderWidth = Math.round(headerWidth * zoomScale);
+
+    // Recompute visible col/row windows when viewport, zoom, or row/col counts change
+    useEffect(() => {
+      const visibleColsCount = Math.max(1, Math.ceil(gridSize.width / scaledCellWidth));
+      const startCol = Math.max(0, Math.floor(scrollXRef.current / scaledCellWidth) - OVERSCAN_COLS);
+      const endCol = Math.min(currentCols - 1, startCol + visibleColsCount + OVERSCAN_COLS * 2);
+      setColWindow((prev) =>
+        prev.start === startCol && prev.end === endCol ? prev : { start: startCol, end: endCol }
+      );
+
+      const visibleRowsCount = Math.max(1, Math.ceil(gridSize.height / scaledCellHeight));
+      const startRow = Math.max(0, Math.floor(scrollYRef.current / scaledCellHeight) - OVERSCAN_ROWS);
+      const endRow = Math.min(currentRows - 1, startRow + visibleRowsCount + OVERSCAN_ROWS * 2);
+      setRowWindow((prev) =>
+        prev.start === startRow && prev.end === endRow ? prev : { start: startRow, end: endRow }
+      );
+    }, [gridSize.width, gridSize.height, scaledCellWidth, scaledCellHeight, currentCols, currentRows]);
+
     // Persist workbook (memory immediate, localStorage debounced 300ms)
     useEffect(() => {
-      saveWorkbook(persistKey, { sheets, activeSheetId, zoom });
+      saveWorkbook(persistKey, { sheets, activeSheetId, zoom, themeMode });
       if (onSheetsChange) {
         onSheetsChange(sheets, activeSheetId);
       }
-    }, [sheets, activeSheetId, zoom, persistKey, onSheetsChange]);
+    }, [sheets, activeSheetId, zoom, themeMode, persistKey, onSheetsChange]);
 
     // Flush storage on unmount & browser tab hide/unload
     useEffect(() => {
@@ -652,43 +790,53 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       [editingCell]
     );
 
-    const zoomScale = zoom / 100;
-    const scaledCellWidth = Math.round(cellWidth * zoomScale);
-    const scaledCellHeight = Math.round(cellHeight * zoomScale);
-    const scaledHeaderWidth = Math.round(headerWidth * zoomScale);
-
+    // Vicharhub-inspired crisp Zinc + Indigo/Emerald Palette
     const palette: PaletteTheme = useMemo(
       () => ({
-        bg: darkMode ? '#0b0f14' : '#ffffff',
-        toolbarWrapperBg: darkMode ? '#11161d' : '#f9fbfd',
-        toolbarPillBg: darkMode ? '#1b222c' : '#edf2fa',
-        toolbarDivider: darkMode ? '#2f3846' : '#c7d0dd',
-        toolbarIcon: darkMode ? '#e2e8f0' : '#444746',
-        toolbarActiveBg: darkMode ? '#1e3a5f' : '#d3e3fd',
-        toolbarActiveText: darkMode ? '#93c5fd' : '#0b57d0',
-        formulaBarBg: darkMode ? '#11161d' : '#ffffff',
-        border: darkMode ? '#262f3b' : '#e1e3e1',
-        gridBorder: darkMode ? '#262f3b' : '#e1e3e1',
-        headerBg: darkMode ? '#161c24' : '#f8fafd',
-        headerText: darkMode ? '#94a3b8' : '#444746',
-        activeHeaderBg: darkMode ? '#1e3a5f' : '#d3e3fd',
-        activeHeaderText: darkMode ? '#93c5fd' : '#0b57d0',
-        cellBg: darkMode ? '#0f141a' : '#ffffff',
-        cellText: darkMode ? '#f1f5f9' : '#1f1f1f',
-        selectedRangeBg: darkMode ? 'rgba(56, 189, 248, 0.14)' : 'rgba(26, 115, 232, 0.09)',
-        selectionBorder: accentColor,
-        formulaText: darkMode ? '#f1f5f9' : '#1f1f1f',
-        errorText: '#d93025',
-        sheetBarBg: darkMode ? '#11161d' : '#f8fafd',
-        sheetTabActiveBg: darkMode ? '#1e3a5f' : '#d3e3fd',
-        sheetTabActiveText: darkMode ? '#93c5fd' : '#0b57d0',
-        sheetTabText: darkMode ? '#cbd5e1' : '#444746',
-        popoverBg: darkMode ? '#1b222c' : '#ffffff',
-        inputBg: darkMode ? '#161c24' : '#ffffff',
-        mutedText: darkMode ? '#94a3b8' : '#5f6368',
+        bg: darkMode ? '#09090b' : '#ffffff',
+        toolbarBg: darkMode ? '#18181b' : '#f4f4f5',
+        toolbarBtnBg: darkMode ? '#27272a' : '#ffffff',
+        toolbarBorder: darkMode ? '#27272a' : '#e4e4e7',
+        toolbarDivider: darkMode ? '#3f3f46' : '#d4d4d8',
+        toolbarIcon: darkMode ? '#e4e4e7' : '#27272a',
+        toolbarActiveBg: darkMode ? 'rgba(99, 102, 241, 0.28)' : '#e0e7ff',
+        toolbarActiveText: darkMode ? '#a5b4fc' : '#4338ca',
+        formulaBarBg: darkMode ? '#09090b' : '#ffffff',
+        border: darkMode ? '#27272a' : '#e4e4e7',
+        gridBorder: darkMode ? '#27272a' : '#e4e4e7',
+        headerBg: darkMode ? '#09090b' : '#f4f4f5',
+        headerText: darkMode ? '#a1a1aa' : '#52525b',
+        activeHeaderBg: darkMode ? 'rgba(99, 102, 241, 0.25)' : '#e0e7ff',
+        activeHeaderText: darkMode ? '#c7d2fe' : '#3730a3',
+        cellBg: darkMode ? '#18181b' : '#ffffff',
+        cellText: darkMode ? '#f4f4f5' : '#18181b',
+        selectedRangeBg: darkMode ? 'rgba(99, 102, 241, 0.20)' : 'rgba(79, 70, 229, 0.08)',
+        selectionBorder: resolvedAccent,
+        formulaText: darkMode ? '#f4f4f5' : '#18181b',
+        errorText: '#ef4444',
+        sheetBarBg: darkMode ? '#18181b' : '#f4f4f5',
+        sheetTabActiveBg: darkMode ? '#09090b' : '#ffffff',
+        sheetTabInactiveBg: darkMode ? '#27272a' : '#e4e4e7',
+        sheetTabActiveText: darkMode ? '#f4f4f5' : '#18181b',
+        sheetTabText: darkMode ? '#a1a1aa' : '#52525b',
+        emeraldAccent: darkMode ? '#34d399' : '#059669',
+        popoverBg: darkMode ? '#18181b' : '#ffffff',
+        inputBg: darkMode ? '#18181b' : '#fafafa',
+        mutedText: darkMode ? '#a1a1aa' : '#71717a',
+        helpBg: darkMode ? 'rgba(49, 46, 129, 0.22)' : '#eef2ff',
+        helpBorder: darkMode ? '#312e81' : '#c7d2fe',
+        helpTitle: darkMode ? '#a5b4fc' : '#312e81',
       }),
-      [darkMode, accentColor]
+      [darkMode, resolvedAccent]
     );
+
+    const focusGridContainer = useCallback(() => {
+      if (Platform.OS === 'web') {
+        requestAnimationFrame(() => {
+          containerRef.current?.focus?.();
+        });
+      }
+    }, []);
 
     // --- History / Mutation Helpers ---
 
@@ -698,7 +846,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           const stack = prev[sheetId] || [];
           return {
             ...prev,
-            [sheetId]: [...stack.slice(-49), { data: { ...snapshot.data }, formats: { ...snapshot.formats } }],
+            [sheetId]: [
+              ...stack.slice(-49),
+              { data: { ...snapshot.data }, formats: { ...snapshot.formats } },
+            ],
           };
         });
         setRedoMap((prev) => ({ ...prev, [sheetId]: [] }));
@@ -763,6 +914,69 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       }
     }, [editingCell, data, selectedCell, setCellValueDirect]);
 
+    const scrollToCellIfNeeded = useCallback(
+      (cellId: string) => {
+        const parsed = parseCellId(cellId);
+        if (!parsed) return;
+
+        // Vertical scroll check: only scroll if target row is near/outside viewport
+        const rowIndex = Math.max(0, Math.min(currentRows - 1, parsed.row - 1));
+        const targetTop = rowIndex * scaledCellHeight;
+        const targetBottom = targetTop + scaledCellHeight;
+        const curY = scrollYRef.current;
+        const viewH = gridSize.height - scaledCellHeight;
+
+        if (targetTop < curY || targetBottom > curY + viewH) {
+          const nextY = targetTop < curY ? targetTop : Math.max(0, targetBottom - viewH + scaledCellHeight);
+          scrollYRef.current = nextY;
+          flatListRef.current?.scrollToOffset({ offset: nextY, animated: false });
+          rowHeaderScrollRef.current?.scrollTo({ y: nextY, animated: false });
+
+          const visibleRowsCount = Math.max(1, Math.ceil(gridSize.height / scaledCellHeight));
+          const startRow = Math.max(0, Math.floor(nextY / scaledCellHeight) - OVERSCAN_ROWS);
+          const endRow = Math.min(currentRows - 1, startRow + visibleRowsCount + OVERSCAN_ROWS * 2);
+          setRowWindow({ start: startRow, end: endRow });
+        }
+
+        // Horizontal scroll check
+        const targetLeft = parsed.colIndex * scaledCellWidth;
+        const targetRight = targetLeft + scaledCellWidth;
+        const curX = scrollXRef.current;
+        const viewW = gridSize.width;
+
+        if (targetLeft < curX || targetRight > curX + viewW) {
+          const nextX = targetLeft < curX ? targetLeft : Math.max(0, targetRight - viewW + scaledCellWidth);
+          scrollXRef.current = nextX;
+          horizontalScrollRef.current?.scrollTo({ x: nextX, animated: false });
+
+          const visibleColsCount = Math.max(1, Math.ceil(viewW / scaledCellWidth));
+          const startCol = Math.max(0, Math.floor(nextX / scaledCellWidth) - OVERSCAN_COLS);
+          const endCol = Math.min(currentCols - 1, startCol + visibleColsCount + OVERSCAN_COLS * 2);
+          setColWindow({ start: startCol, end: endCol });
+        }
+      },
+      [currentRows, currentCols, scaledCellHeight, scaledCellWidth, gridSize.height, gridSize.width]
+    );
+
+    const selectCellTarget = useCallback(
+      (cellId: string, extendRange = false, shouldScroll = false) => {
+        updateActiveSheet((s) => ({
+          ...s,
+          selectedCell: extendRange ? s.selectedCell || cellId : cellId,
+          selectionEnd: extendRange ? cellId : undefined,
+        }));
+        if (shouldScroll) {
+          scrollToCellIfNeeded(cellId);
+        }
+        if (onSelectCell) {
+          const raw = data[cellId] || '';
+          const comp = computedValues[cellId] ?? raw;
+          onSelectCell(cellId, raw, comp);
+        }
+      },
+      [updateActiveSheet, scrollToCellIfNeeded, onSelectCell, data, computedValues]
+    );
+
     const handleUndo = useCallback(() => {
       commitPendingEdits();
       const stack = undoMap[activeSheetId] || [];
@@ -803,36 +1017,32 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       }));
     }, [commitPendingEdits, redoMap, activeSheetId, data, formats, updateActiveSheet]);
 
-    const selectCellTarget = useCallback(
-      (cellId: string, extendRange = false) => {
+    // --- Add Rows & Columns ---
+
+    const handleAddRows = useCallback(
+      (count = 10) => {
+        if (readOnly) return;
+        const n = Math.max(1, Math.min(5000, Math.floor(count) || 10));
+        commitPendingEdits();
         updateActiveSheet((s) => ({
           ...s,
-          selectedCell: extendRange ? s.selectedCell || cellId : cellId,
-          selectionEnd: extendRange ? cellId : undefined,
+          rowCount: (s.rowCount ?? rows) + n,
         }));
-        if (onSelectCell) {
-          const raw = data[cellId] || '';
-          const comp = computedValues[cellId] ?? raw;
-          onSelectCell(cellId, raw, comp);
-        }
       },
-      [updateActiveSheet, onSelectCell, data, computedValues]
+      [readOnly, commitPendingEdits, updateActiveSheet, rows]
     );
 
-    const scrollToCellIfNeeded = useCallback(
-      (cellId: string) => {
-        const parsed = parseCellId(cellId);
-        if (!parsed) return;
-        const rowIndex = Math.max(0, Math.min(rows - 1, parsed.row - 1));
-        flatListRef.current?.scrollToIndex({
-          index: rowIndex,
-          animated: true,
-          viewPosition: 0.3,
-        });
-        const targetX = Math.max(0, (parsed.colIndex - 1) * scaledCellWidth);
-        horizontalScrollRef.current?.scrollTo({ x: targetX, animated: true });
+    const handleAddColumns = useCallback(
+      (count = 1) => {
+        if (readOnly) return;
+        const n = Math.max(1, Math.min(1000, Math.floor(count) || 1));
+        commitPendingEdits();
+        updateActiveSheet((s) => ({
+          ...s,
+          colCount: (s.colCount ?? defaultColCount) + n,
+        }));
       },
-      [rows, scaledCellWidth]
+      [readOnly, commitPendingEdits, updateActiveSheet, defaultColCount]
     );
 
     // --- Stable Callback Refs for Zero-Churn Memoization ---
@@ -843,13 +1053,15 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       selectionEnd,
       readOnly,
       data,
-      rows,
+      currentRows,
+      currentCols,
       colLetters,
       activePopover,
       commitPendingEdits,
       selectCellTarget,
       setCellValueDirect,
       updateActiveSheet,
+      focusGridContainer,
     });
     stateRef.current = {
       editingCell,
@@ -857,13 +1069,15 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       selectionEnd,
       readOnly,
       data,
-      rows,
+      currentRows,
+      currentCols,
       colLetters,
       activePopover,
       commitPendingEdits,
       selectCellTarget,
       setCellValueDirect,
       updateActiveSheet,
+      focusGridContainer,
     };
 
     const handlePressCell = useCallback((cellId: string, shiftKey: boolean) => {
@@ -877,7 +1091,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       }
 
       if (shiftKey) {
-        st.selectCellTarget(cellId, true);
+        st.selectCellTarget(cellId, true, false);
+        st.focusGridContainer();
         return;
       }
 
@@ -896,7 +1111,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         return;
       }
 
-      st.selectCellTarget(cellId, false);
+      st.selectCellTarget(cellId, false, false);
+      st.focusGridContainer();
     }, []);
 
     const handleChangeInline = useCallback((text: string) => {
@@ -904,14 +1120,34 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       setInlineText(text);
     }, []);
 
-    const handleSubmitInline = useCallback(() => {
+    const handleInlineKeyAction = useCallback((key: string, shiftKey: boolean) => {
       const st = stateRef.current;
       const current = st.editingCell || st.selectedCell;
+
+      if (key === 'Escape') {
+        setEditingCell(null);
+        inlineTextRef.current = '';
+        setInlineText('');
+        st.focusGridContainer();
+        return;
+      }
+
       st.commitPendingEdits();
       const parsed = parseCellId(current);
-      if (parsed && parsed.row < st.rows) {
-        st.selectCellTarget(`${parsed.col}${parsed.row + 1}`, false);
+      if (parsed) {
+        if (key === 'Enter') {
+          const nextRow = shiftKey
+            ? Math.max(1, parsed.row - 1)
+            : Math.min(st.currentRows, parsed.row + 1);
+          st.selectCellTarget(`${parsed.col}${nextRow}`, false, true);
+        } else if (key === 'Tab') {
+          const nextCol = shiftKey
+            ? Math.max(0, parsed.colIndex - 1)
+            : Math.min(st.currentCols - 1, parsed.colIndex + 1);
+          st.selectCellTarget(`${colIndexToLetter(nextCol)}${parsed.row}`, false, true);
+        }
       }
+      st.focusGridContainer();
     }, []);
 
     const handleBlurInline = useCallback(() => {
@@ -924,8 +1160,9 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       st.updateActiveSheet((s) => ({
         ...s,
         selectedCell: `${col}1`,
-        selectionEnd: `${col}${st.rows}`,
+        selectionEnd: `${col}${st.currentRows}`,
       }));
+      st.focusGridContainer();
     }, []);
 
     const handlePressRowHeader = useCallback((rowNum: number) => {
@@ -938,6 +1175,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         selectedCell: `${firstCol}${rowNum}`,
         selectionEnd: `${lastCol}${rowNum}`,
       }));
+      st.focusGridContainer();
     }, []);
 
     // --- Formula Bar Handlers ---
@@ -955,13 +1193,86 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       [readOnly, editingCell, selectedCell]
     );
 
-    const handleFormulaBarSubmit = useCallback(() => {
-      commitPendingEdits();
-      const parsed = parseCellId(selectedCell);
-      if (parsed && parsed.row < rows) {
-        selectCellTarget(`${parsed.col}${parsed.row + 1}`, false);
+    const handleFormulaBarSubmit = useCallback(
+      (shiftKey = false) => {
+        commitPendingEdits();
+        const parsed = parseCellId(selectedCell);
+        if (parsed) {
+          const nextRow = shiftKey
+            ? Math.max(1, parsed.row - 1)
+            : Math.min(currentRows, parsed.row + 1);
+          selectCellTarget(`${parsed.col}${nextRow}`, false, true);
+        }
+        focusGridContainer();
+      },
+      [commitPendingEdits, selectedCell, currentRows, selectCellTarget, focusGridContainer]
+    );
+
+    // --- Export CSV ---
+
+    const generateCSV = useCallback(() => {
+      // Find max populated row & col so CSV isn't bloated with 1000 empty rows/cols
+      let maxR = 1;
+      let maxC = 1;
+      for (const key of Object.keys(data)) {
+        if (!data[key]) continue;
+        const p = parseCellId(key);
+        if (p) {
+          if (p.row > maxR) maxR = p.row;
+          if (p.colIndex + 1 > maxC) maxC = p.colIndex + 1;
+        }
       }
-    }, [commitPendingEdits, selectedCell, rows, selectCellTarget]);
+      const lines: string[] = [];
+      for (let r = 1; r <= maxR; r++) {
+        const rowVals: string[] = [];
+        for (let c = 0; c < maxC; c++) {
+          const col = colIndexToLetter(c);
+          const val = computedValues[`${col}${r}`] ?? data[`${col}${r}`] ?? '';
+          rowVals.push(
+            val.includes(',') || val.includes('"') || val.includes('\n')
+              ? `"${val.replace(/"/g, '""')}"`
+              : val
+          );
+        }
+        lines.push(rowVals.join(','));
+      }
+      return lines.join('\n');
+    }, [data, computedValues]);
+
+    const handleExportCSV = useCallback(() => {
+      commitPendingEdits();
+      const csv = generateCSV();
+      if (Platform.OS === 'web') {
+        try {
+          const g = globalThis as any;
+          const doc = g.document;
+          if (doc && g.Blob && g.URL) {
+            const blob = new g.Blob([csv], { type: 'text/csv;charset=utf-8;' });
+            const url = g.URL.createObjectURL(blob);
+            const link = doc.createElement('a');
+            link.href = url;
+            link.download = `${activeSheet.name || 'Sheet'}.csv`;
+            doc.body.appendChild(link);
+            link.click();
+            doc.body.removeChild(link);
+            g.URL.revokeObjectURL(url);
+            return;
+          }
+        } catch {
+          // Fall back to modal preview
+        }
+      }
+      setCsvExportText(csv);
+      setActivePopover('csvModal');
+    }, [commitPendingEdits, generateCSV, activeSheet.name]);
+
+    // --- Toggle Theme ---
+
+    const handleToggleTheme = useCallback(() => {
+      const next: ThemeMode = darkMode ? 'light' : 'dark';
+      setThemeMode(next);
+      onThemeChange?.(next);
+    }, [darkMode, onThemeChange]);
 
     // --- Imperative Ref API ---
 
@@ -992,14 +1303,15 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         updateActiveSheet((s) => ({ ...s, data: newData }), true);
       },
       selectCell: (cellId: string) => {
-        selectCellTarget(cellId, false);
-        scrollToCellIfNeeded(cellId);
+        selectCellTarget(cellId, false, true);
       },
       clear: () => {
         updateActiveSheet((s) => ({ ...s, data: {}, formats: {} }), true);
       },
       undo: handleUndo,
       redo: handleRedo,
+      addRows: handleAddRows,
+      addColumns: handleAddColumns,
       getSheets: () => sheets,
       setActiveSheet: (idOrName: string) => {
         const target = sheets.find(
@@ -1013,19 +1325,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       addSheet: (name?: string) => {
         handleAddSheet(name);
       },
-      exportCSV: () => {
-        const lines: string[] = [];
-        for (let r = 1; r <= rows; r++) {
-          const rowVals = colLetters.map((col) => {
-            const val = computedValues[`${col}${r}`] ?? data[`${col}${r}`] ?? '';
-            return val.includes(',') || val.includes('"') || val.includes('\n')
-              ? `"${val.replace(/"/g, '""')}"`
-              : val;
-          });
-          lines.push(rowVals.join(','));
-        }
-        return lines.join('\n');
-      },
+      exportCSV: generateCSV,
     }));
 
     // --- Formatting Actions ---
@@ -1062,19 +1362,19 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
     const handleInsertFunction = useCallback(
       (fnName: string) => {
-        setActivePopover('none');
+        setShowFormulasHelp(false);
         if (readOnly) return;
         commitPendingEdits();
 
         if (selectionEnd && selectionEnd !== selectedCell && selectionBounds) {
           const rangeStr = formatSelectionLabel(selectedCell, selectionEnd);
-          const targetRow = Math.min(rows, selectionBounds.maxRow + 1);
+          const targetRow = Math.min(currentRows, selectionBounds.maxRow + 1);
           const targetCol = colIndexToLetter(selectionBounds.minCol);
           const targetCell = `${targetCol}${targetRow}`;
           const formula = `=${fnName}(${rangeStr})`;
           if (targetRow > selectionBounds.maxRow) {
             setCellValueDirect(targetCell, formula, true);
-            selectCellTarget(targetCell, false);
+            selectCellTarget(targetCell, false, true);
             return;
           }
         }
@@ -1093,7 +1393,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         commitPendingEdits,
         selectionEnd,
         selectionBounds,
-        rows,
+        currentRows,
         selectedCell,
         setCellValueDirect,
         selectCellTarget,
@@ -1118,13 +1418,15 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             name: candidate,
             data: {},
             formats: {},
+            rowCount: rows,
+            colCount: defaultColCount,
             selectedCell: 'A1',
           };
           setActiveSheetId(newSheet.id);
           return [...prev, newSheet];
         });
       },
-      [commitPendingEdits]
+      [commitPendingEdits, rows, defaultColCount]
     );
 
     const handleSwitchSheet = useCallback(
@@ -1152,12 +1454,14 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           name: copyName,
           data: { ...src.data },
           formats: { ...src.formats },
+          rowCount: src.rowCount ?? rows,
+          colCount: src.colCount ?? defaultColCount,
           selectedCell: src.selectedCell || 'A1',
         };
         setActiveSheetId(newSheet.id);
         return [...prev, newSheet];
       });
-    }, []);
+    }, [rows, defaultColCount]);
 
     const handleDeleteSheet = useCallback(
       (sheetId: string) => {
@@ -1197,30 +1501,44 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         const [a, b] = val.split(':');
         const pa = parseCellId(a);
         const pb = parseCellId(b);
-        if (pa && pb && pa.row <= rows && pb.row <= rows) {
+        if (
+          pa &&
+          pb &&
+          pa.row <= currentRows &&
+          pb.row <= currentRows &&
+          pa.colIndex < currentCols &&
+          pb.colIndex < currentCols
+        ) {
           updateActiveSheet((s) => ({
             ...s,
             selectedCell: pa.cellId,
             selectionEnd: pb.cellId,
           }));
           scrollToCellIfNeeded(pa.cellId);
+          focusGridContainer();
           return;
         }
       }
       const parsed = parseCellId(val);
-      if (parsed && parsed.row >= 1 && parsed.row <= rows && parsed.colIndex < colLetters.length) {
-        selectCellTarget(parsed.cellId, false);
-        scrollToCellIfNeeded(parsed.cellId);
+      if (
+        parsed &&
+        parsed.row >= 1 &&
+        parsed.row <= currentRows &&
+        parsed.colIndex < currentCols
+      ) {
+        selectCellTarget(parsed.cellId, false, true);
+        focusGridContainer();
       } else {
         setNameBoxText(formatSelectionLabel(selectedCell, selectionEnd));
       }
     }, [
       nameBoxText,
       commitPendingEdits,
-      rows,
-      colLetters.length,
+      currentRows,
+      currentCols,
       updateActiveSheet,
       scrollToCellIfNeeded,
+      focusGridContainer,
       selectCellTarget,
       selectedCell,
       selectionEnd,
@@ -1268,19 +1586,27 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         if (key === 'ArrowUp') {
           e.preventDefault();
           nextRow = Math.max(1, anchor.row - 1);
-          selectCellTarget(`${colIndexToLetter(nextCol)}${nextRow}`, shift);
+          selectCellTarget(`${colIndexToLetter(nextCol)}${nextRow}`, shift, true);
           return;
         }
         if (key === 'ArrowDown') {
           e.preventDefault();
-          nextRow = Math.min(rows, anchor.row + 1);
-          selectCellTarget(`${colIndexToLetter(nextCol)}${nextRow}`, shift);
+          nextRow = Math.min(currentRows, anchor.row + 1);
+          selectCellTarget(`${colIndexToLetter(nextCol)}${nextRow}`, shift, true);
+          return;
+        }
+        if (key === 'Enter') {
+          e.preventDefault();
+          nextRow = shift
+            ? Math.max(1, anchor.row - 1)
+            : Math.min(currentRows, anchor.row + 1);
+          selectCellTarget(`${colIndexToLetter(nextCol)}${nextRow}`, false, true);
           return;
         }
         if (key === 'ArrowLeft') {
           e.preventDefault();
           nextCol = Math.max(0, anchor.colIndex - 1);
-          selectCellTarget(`${colIndexToLetter(nextCol)}${nextRow}`, shift);
+          selectCellTarget(`${colIndexToLetter(nextCol)}${nextRow}`, shift, true);
           return;
         }
         if (key === 'ArrowRight' || key === 'Tab') {
@@ -1288,11 +1614,11 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           nextCol =
             key === 'Tab' && shift
               ? Math.max(0, anchor.colIndex - 1)
-              : Math.min(colLetters.length - 1, anchor.colIndex + 1);
-          selectCellTarget(`${colIndexToLetter(nextCol)}${nextRow}`, key !== 'Tab' && shift);
+              : Math.min(currentCols - 1, anchor.colIndex + 1);
+          selectCellTarget(`${colIndexToLetter(nextCol)}${nextRow}`, key !== 'Tab' && shift, true);
           return;
         }
-        if (key === 'Enter' || key === 'F2') {
+        if (key === 'F2') {
           if (readOnly) return;
           e.preventDefault();
           const val = data[selectedCell] || '';
@@ -1329,8 +1655,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         applyFormatToSelection,
         selectionEnd,
         selectedCell,
-        rows,
-        colLetters.length,
+        currentRows,
+        currentCols,
         selectCellTarget,
         readOnly,
         data,
@@ -1338,14 +1664,21 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       ]
     );
 
-    // --- Derived Status & Stats ---
+    // --- Derived Values & Stats ---
 
-    const rowIndices = useMemo(
-      () => Array.from({ length: rows }, (_, i) => i + 1),
-      [rows]
+    const totalColsWidth = currentCols * scaledCellWidth;
+    const headerLeftSpacer = colWindow.start * scaledCellWidth;
+    const slicedHeaderCols = useMemo(
+      () => colLetters.slice(colWindow.start, colWindow.end + 1),
+      [colLetters, colWindow.start, colWindow.end]
     );
 
-    const totalColsWidth = colLetters.length * scaledCellWidth;
+    const visibleRowIndices = useMemo(
+      () => rowIndices.slice(rowWindow.start, rowWindow.end + 1),
+      [rowIndices, rowWindow.start, rowWindow.end]
+    );
+    const rowHeaderTopSpacer = rowWindow.start * scaledCellHeight;
+    const rowHeaderBottomSpacer = Math.max(0, (currentRows - 1 - rowWindow.end) * scaledCellHeight);
 
     const displayedFormulaBarValue =
       editingCell === selectedCell
@@ -1401,7 +1734,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     const canUndo = (undoMap[activeSheetId]?.length || 0) > 0;
     const canRedo = (redoMap[activeSheetId]?.length || 0) > 0;
 
-    // Render row item for FlatList — computes row-specific primitives so unaffected rows never re-render!
+    // Render row item for FlatList
     const renderGridRow = useCallback(
       ({ item: rowNum }: { item: number }) => {
         const selectedCol =
@@ -1424,6 +1757,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         return (
           <GridRow
             rowNum={rowNum}
+            visibleColStart={colWindow.start}
+            visibleColEnd={colWindow.end}
             colLetters={colLetters}
             cellWidth={scaledCellWidth}
             cellHeight={scaledCellHeight}
@@ -1440,12 +1775,14 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             palette={palette}
             onPressCell={handlePressCell}
             onChangeInline={handleChangeInline}
-            onSubmitInline={handleSubmitInline}
+            onInlineKeyAction={handleInlineKeyAction}
             onBlurInline={handleBlurInline}
           />
         );
       },
       [
+        colWindow.start,
+        colWindow.end,
         colLetters,
         scaledCellWidth,
         scaledCellHeight,
@@ -1460,7 +1797,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         palette,
         handlePressCell,
         handleChangeInline,
-        handleSubmitInline,
+        handleInlineKeyAction,
         handleBlurInline,
       ]
     );
@@ -1484,25 +1821,41 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
     return (
       <KeyboardAvoidingView
+        ref={containerRef}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={[styles.container, { backgroundColor: palette.bg }, style]}
+        style={[
+          styles.container,
+          { backgroundColor: palette.bg },
+          Platform.OS === 'web' && ({ outlineStyle: 'none' } as any),
+          style,
+        ]}
         {...webWrapperProps}
       >
-        {/* 1. Google Sheets Top Formatting Toolbar */}
+        {/* 1. Vicharhub + Google Sheets Hybrid Top Formatting Toolbar */}
         {showToolbar && (
-          <View style={[styles.toolbarWrapper, { backgroundColor: palette.toolbarWrapperBg }]}>
+          <View
+            style={[
+              styles.toolbarBar,
+              {
+                backgroundColor: palette.toolbarBg,
+                borderBottomColor: palette.toolbarBorder,
+              },
+            ]}
+          >
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
-              contentContainerStyle={[
-                styles.toolbarPill,
-                { backgroundColor: palette.toolbarPillBg },
-              ]}
+              contentContainerStyle={styles.toolbarScrollContent}
             >
+              {/* Undo / Redo */}
               <TouchableOpacity
                 onPress={handleUndo}
                 disabled={!canUndo}
-                style={[styles.toolBtn, !canUndo && styles.toolDisabled]}
+                style={[
+                  styles.toolBtn,
+                  { backgroundColor: palette.toolbarBtnBg, borderColor: palette.toolbarBorder },
+                  !canUndo && styles.toolDisabled,
+                ]}
                 accessibilityLabel="Undo"
               >
                 <Text style={[styles.toolSymbol, { color: palette.toolbarIcon }]}>↶</Text>
@@ -1510,7 +1863,11 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               <TouchableOpacity
                 onPress={handleRedo}
                 disabled={!canRedo}
-                style={[styles.toolBtn, !canRedo && styles.toolDisabled]}
+                style={[
+                  styles.toolBtn,
+                  { backgroundColor: palette.toolbarBtnBg, borderColor: palette.toolbarBorder },
+                  !canRedo && styles.toolDisabled,
+                ]}
                 accessibilityLabel="Redo"
               >
                 <Text style={[styles.toolSymbol, { color: palette.toolbarIcon }]}>↷</Text>
@@ -1518,17 +1875,136 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
               <View style={[styles.toolDivider, { backgroundColor: palette.toolbarDivider }]} />
 
+              {/* Bold, Italic, Strikethrough */}
               <TouchableOpacity
-                onPress={() => setActivePopover(activePopover === 'zoom' ? 'none' : 'zoom')}
-                style={styles.toolDropdownBtn}
+                onPress={() => applyFormatToSelection((f) => ({ ...f, bold: !f.bold }))}
+                style={[
+                  styles.toolBtn,
+                  {
+                    backgroundColor: activeFormat.bold
+                      ? palette.toolbarActiveBg
+                      : palette.toolbarBtnBg,
+                    borderColor: activeFormat.bold
+                      ? resolvedAccent
+                      : palette.toolbarBorder,
+                  },
+                ]}
+                accessibilityLabel="Bold"
               >
-                <Text style={[styles.toolTextSmall, { color: palette.toolbarIcon }]}>
-                  {zoom}% ▾
+                <Text
+                  style={[
+                    styles.toolText,
+                    { fontWeight: '800' },
+                    {
+                      color: activeFormat.bold
+                        ? palette.toolbarActiveText
+                        : palette.toolbarIcon,
+                    },
+                  ]}
+                >
+                  B
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                onPress={() => applyFormatToSelection((f) => ({ ...f, italic: !f.italic }))}
+                style={[
+                  styles.toolBtn,
+                  {
+                    backgroundColor: activeFormat.italic
+                      ? palette.toolbarActiveBg
+                      : palette.toolbarBtnBg,
+                    borderColor: activeFormat.italic
+                      ? resolvedAccent
+                      : palette.toolbarBorder,
+                  },
+                ]}
+                accessibilityLabel="Italic"
+              >
+                <Text
+                  style={[
+                    styles.toolText,
+                    {
+                      fontStyle: 'italic',
+                      fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif',
+                      color: activeFormat.italic
+                        ? palette.toolbarActiveText
+                        : palette.toolbarIcon,
+                    },
+                  ]}
+                >
+                  I
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                onPress={() =>
+                  applyFormatToSelection((f) => ({ ...f, strikethrough: !f.strikethrough }))
+                }
+                style={[
+                  styles.toolBtn,
+                  {
+                    backgroundColor: activeFormat.strikethrough
+                      ? palette.toolbarActiveBg
+                      : palette.toolbarBtnBg,
+                    borderColor: activeFormat.strikethrough
+                      ? resolvedAccent
+                      : palette.toolbarBorder,
+                  },
+                ]}
+                accessibilityLabel="Strikethrough"
+              >
+                <Text
+                  style={[
+                    styles.toolText,
+                    {
+                      textDecorationLine: 'line-through',
+                      color: activeFormat.strikethrough
+                        ? palette.toolbarActiveText
+                        : palette.toolbarIcon,
+                    },
+                  ]}
+                >
+                  S
                 </Text>
               </TouchableOpacity>
 
               <View style={[styles.toolDivider, { backgroundColor: palette.toolbarDivider }]} />
 
+              {/* Dedicated Align Left / Center / Right buttons (like Vicharhub) */}
+              {(['left', 'center', 'right'] as TextAlign[]).map((alignVal) => {
+                const isActive = activeFormat.align === alignVal;
+                return (
+                  <TouchableOpacity
+                    key={alignVal}
+                    onPress={() =>
+                      applyFormatToSelection((f) => ({
+                        ...f,
+                        align: f.align === alignVal ? undefined : alignVal,
+                      }))
+                    }
+                    style={[
+                      styles.toolBtn,
+                      {
+                        backgroundColor: isActive
+                          ? palette.toolbarActiveBg
+                          : palette.toolbarBtnBg,
+                        borderColor: isActive ? resolvedAccent : palette.toolbarBorder,
+                      },
+                    ]}
+                    accessibilityLabel={`Align ${alignVal}`}
+                  >
+                    <AlignIcon
+                      type={alignVal}
+                      color={isActive ? palette.toolbarActiveText : palette.toolbarIcon}
+                    />
+                  </TouchableOpacity>
+                );
+              })}
+
+              <View style={[styles.toolDivider, { backgroundColor: palette.toolbarDivider }]} />
+
+              {/* Currency, Percent, Decimals */}
               <TouchableOpacity
                 onPress={() =>
                   applyFormatToSelection((f) => ({
@@ -1538,8 +2014,15 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 }
                 style={[
                   styles.toolBtn,
-                  activeFormat.numberFormat === 'currency' && {
-                    backgroundColor: palette.toolbarActiveBg,
+                  {
+                    backgroundColor:
+                      activeFormat.numberFormat === 'currency'
+                        ? palette.toolbarActiveBg
+                        : palette.toolbarBtnBg,
+                    borderColor:
+                      activeFormat.numberFormat === 'currency'
+                        ? resolvedAccent
+                        : palette.toolbarBorder,
                   },
                 ]}
               >
@@ -1567,8 +2050,15 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 }
                 style={[
                   styles.toolBtn,
-                  activeFormat.numberFormat === 'percent' && {
-                    backgroundColor: palette.toolbarActiveBg,
+                  {
+                    backgroundColor:
+                      activeFormat.numberFormat === 'percent'
+                        ? palette.toolbarActiveBg
+                        : palette.toolbarBtnBg,
+                    borderColor:
+                      activeFormat.numberFormat === 'percent'
+                        ? resolvedAccent
+                        : palette.toolbarBorder,
                   },
                 ]}
               >
@@ -1595,7 +2085,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                     numberFormat: f.numberFormat || 'number',
                   }))
                 }
-                style={styles.toolBtn}
+                style={[
+                  styles.toolBtn,
+                  { backgroundColor: palette.toolbarBtnBg, borderColor: palette.toolbarBorder },
+                ]}
               >
                 <Text style={[styles.toolTextTiny, { color: palette.toolbarIcon }]}>.0←</Text>
               </TouchableOpacity>
@@ -1608,14 +2101,23 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                     numberFormat: f.numberFormat || 'number',
                   }))
                 }
-                style={styles.toolBtn}
+                style={[
+                  styles.toolBtn,
+                  { backgroundColor: palette.toolbarBtnBg, borderColor: palette.toolbarBorder },
+                ]}
               >
                 <Text style={[styles.toolTextTiny, { color: palette.toolbarIcon }]}>.00→</Text>
               </TouchableOpacity>
 
               <View style={[styles.toolDivider, { backgroundColor: palette.toolbarDivider }]} />
 
-              <View style={styles.fontSizeGroup}>
+              {/* Font Size - [10] + */}
+              <View
+                style={[
+                  styles.fontSizeGroup,
+                  { backgroundColor: palette.toolbarBtnBg, borderColor: palette.toolbarBorder },
+                ]}
+              >
                 <TouchableOpacity
                   onPress={() =>
                     applyFormatToSelection((f) => ({
@@ -1623,11 +2125,11 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                       fontSize: Math.max(7, (f.fontSize ?? 10) - 1),
                     }))
                   }
-                  style={styles.toolBtnCompact}
+                  style={styles.fontSizeStepBtn}
                 >
                   <Text style={[styles.toolText, { color: palette.toolbarIcon }]}>−</Text>
                 </TouchableOpacity>
-                <View style={[styles.fontSizeBox, { borderColor: palette.toolbarDivider }]}>
+                <View style={[styles.fontSizeValBox, { borderColor: palette.toolbarDivider }]}>
                   <Text style={[styles.fontSizeNum, { color: palette.toolbarIcon }]}>
                     {activeFormat.fontSize ?? 10}
                   </Text>
@@ -1639,87 +2141,22 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                       fontSize: Math.min(24, (f.fontSize ?? 10) + 1),
                     }))
                   }
-                  style={styles.toolBtnCompact}
+                  style={styles.fontSizeStepBtn}
                 >
                   <Text style={[styles.toolText, { color: palette.toolbarIcon }]}>+</Text>
                 </TouchableOpacity>
               </View>
 
-              <View style={[styles.toolDivider, { backgroundColor: palette.toolbarDivider }]} />
-
-              <TouchableOpacity
-                onPress={() => applyFormatToSelection((f) => ({ ...f, bold: !f.bold }))}
-                style={[
-                  styles.toolBtn,
-                  activeFormat.bold && { backgroundColor: palette.toolbarActiveBg },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.toolText,
-                    { fontWeight: '800' },
-                    {
-                      color: activeFormat.bold
-                        ? palette.toolbarActiveText
-                        : palette.toolbarIcon,
-                    },
-                  ]}
-                >
-                  B
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                onPress={() => applyFormatToSelection((f) => ({ ...f, italic: !f.italic }))}
-                style={[
-                  styles.toolBtn,
-                  activeFormat.italic && { backgroundColor: palette.toolbarActiveBg },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.toolText,
-                    { fontStyle: 'italic', fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif' },
-                    {
-                      color: activeFormat.italic
-                        ? palette.toolbarActiveText
-                        : palette.toolbarIcon,
-                    },
-                  ]}
-                >
-                  I
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                onPress={() =>
-                  applyFormatToSelection((f) => ({ ...f, strikethrough: !f.strikethrough }))
-                }
-                style={[
-                  styles.toolBtn,
-                  activeFormat.strikethrough && { backgroundColor: palette.toolbarActiveBg },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.toolText,
-                    { textDecorationLine: 'line-through' },
-                    {
-                      color: activeFormat.strikethrough
-                        ? palette.toolbarActiveText
-                        : palette.toolbarIcon,
-                    },
-                  ]}
-                >
-                  S
-                </Text>
-              </TouchableOpacity>
-
+              {/* Text Color, Fill Color, Borders, Clear Format */}
               <TouchableOpacity
                 onPress={() =>
                   setActivePopover(activePopover === 'textColor' ? 'none' : 'textColor')
                 }
-                style={styles.toolBtn}
+                style={[
+                  styles.toolBtn,
+                  { backgroundColor: palette.toolbarBtnBg, borderColor: palette.toolbarBorder },
+                ]}
+                accessibilityLabel="Text color"
               >
                 <View style={styles.colorBtnInner}>
                   <Text style={[styles.toolText, { color: palette.toolbarIcon }]}>A</Text>
@@ -1736,20 +2173,22 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 onPress={() =>
                   setActivePopover(activePopover === 'fillColor' ? 'none' : 'fillColor')
                 }
-                style={styles.toolBtn}
+                style={[
+                  styles.toolBtn,
+                  { backgroundColor: palette.toolbarBtnBg, borderColor: palette.toolbarBorder },
+                ]}
+                accessibilityLabel="Fill color"
               >
                 <View style={styles.colorBtnInner}>
                   <Text style={[styles.toolTextSmall, { color: palette.toolbarIcon }]}>◩</Text>
                   <View
                     style={[
                       styles.colorUnderline,
-                      { backgroundColor: activeFormat.bgColor || palette.toolbarIcon },
+                      { backgroundColor: activeFormat.bgColor || resolvedAccent },
                     ]}
                   />
                 </View>
               </TouchableOpacity>
-
-              <View style={[styles.toolDivider, { backgroundColor: palette.toolbarDivider }]} />
 
               <TouchableOpacity
                 onPress={() =>
@@ -1765,11 +2204,18 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 }
                 style={[
                   styles.toolBtn,
-                  activeFormat.border &&
-                    activeFormat.border !== 'none' && {
-                      backgroundColor: palette.toolbarActiveBg,
-                    },
+                  {
+                    backgroundColor:
+                      activeFormat.border && activeFormat.border !== 'none'
+                        ? palette.toolbarActiveBg
+                        : palette.toolbarBtnBg,
+                    borderColor:
+                      activeFormat.border && activeFormat.border !== 'none'
+                        ? resolvedAccent
+                        : palette.toolbarBorder,
+                  },
                 ]}
+                accessibilityLabel="Cell borders"
               >
                 <Text
                   style={[
@@ -1787,67 +2233,168 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               </TouchableOpacity>
 
               <TouchableOpacity
-                onPress={() =>
-                  applyFormatToSelection((f) => ({
-                    ...f,
-                    align:
-                      f.align === 'center'
-                        ? 'right'
-                        : f.align === 'right'
-                          ? 'left'
-                          : 'center',
-                  }))
-                }
-                style={styles.toolBtn}
-              >
-                <Text style={[styles.toolTextTiny, { color: palette.toolbarIcon }]}>
-                  {activeFormat.align === 'center'
-                    ? '≡C'
-                    : activeFormat.align === 'right'
-                      ? '≡R'
-                      : '≡L'}
-                </Text>
-              </TouchableOpacity>
-
-              <View style={[styles.toolDivider, { backgroundColor: palette.toolbarDivider }]} />
-
-              <TouchableOpacity
-                onPress={() =>
-                  setActivePopover(activePopover === 'functions' ? 'none' : 'functions')
-                }
+                onPress={clearFormattingOnSelection}
                 style={[
                   styles.toolBtn,
-                  activePopover === 'functions' && { backgroundColor: palette.toolbarActiveBg },
+                  { backgroundColor: palette.toolbarBtnBg, borderColor: palette.toolbarBorder },
                 ]}
-              >
-                <Text
-                  style={[
-                    styles.toolText,
-                    { fontWeight: '700' },
-                    {
-                      color:
-                        activePopover === 'functions'
-                          ? palette.toolbarActiveText
-                          : palette.toolbarIcon,
-                    },
-                  ]}
-                >
-                  ∑
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                onPress={clearFormattingOnSelection}
-                style={styles.toolBtn}
                 accessibilityLabel="Clear formatting"
               >
                 <Text style={[styles.toolTextTiny, { color: palette.toolbarIcon }]}>Tx</Text>
               </TouchableOpacity>
+
+              <View style={[styles.toolDivider, { backgroundColor: palette.toolbarDivider }]} />
+
+              {/* Zoom */}
+              <TouchableOpacity
+                onPress={() => setActivePopover(activePopover === 'zoom' ? 'none' : 'zoom')}
+                style={[
+                  styles.toolWideBtn,
+                  { backgroundColor: palette.toolbarBtnBg, borderColor: palette.toolbarBorder },
+                ]}
+              >
+                <Text style={[styles.toolLabel, { color: palette.toolbarIcon }]}>{zoom}% ▾</Text>
+              </TouchableOpacity>
+
+              {/* Add Row & Add Column */}
+              <TouchableOpacity
+                onPress={() => handleAddRows(10)}
+                style={[
+                  styles.toolWideBtn,
+                  { backgroundColor: palette.toolbarBtnBg, borderColor: palette.toolbarBorder },
+                ]}
+              >
+                <Text style={[styles.toolLabel, { color: palette.toolbarIcon }]}>+ Row</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                onPress={() => handleAddColumns(1)}
+                style={[
+                  styles.toolWideBtn,
+                  { backgroundColor: palette.toolbarBtnBg, borderColor: palette.toolbarBorder },
+                ]}
+              >
+                <Text style={[styles.toolLabel, { color: palette.toolbarIcon }]}>+ Col</Text>
+              </TouchableOpacity>
+
+              <View style={[styles.toolDivider, { backgroundColor: palette.toolbarDivider }]} />
+
+              {/* Export CSV (like Vicharhub) */}
+              <TouchableOpacity
+                onPress={handleExportCSV}
+                style={[
+                  styles.toolWideBtn,
+                  { backgroundColor: palette.toolbarBtnBg, borderColor: palette.toolbarBorder },
+                ]}
+              >
+                <Text style={[styles.toolLabel, { color: palette.toolbarIcon }]}>↓ CSV</Text>
+              </TouchableOpacity>
+
+              {/* Formulas Guide & Insert (like Vicharhub) */}
+              <TouchableOpacity
+                onPress={() => setShowFormulasHelp((v) => !v)}
+                style={[
+                  styles.toolWideBtn,
+                  {
+                    backgroundColor: showFormulasHelp
+                      ? palette.toolbarActiveBg
+                      : palette.toolbarBtnBg,
+                    borderColor: showFormulasHelp ? resolvedAccent : palette.toolbarBorder,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.toolLabel,
+                    {
+                      color: showFormulasHelp
+                        ? palette.toolbarActiveText
+                        : resolvedAccent,
+                      fontWeight: '700',
+                    },
+                  ]}
+                >
+                  ∑ Formulas
+                </Text>
+              </TouchableOpacity>
+            </ScrollView>
+
+            {/* Single-Icon Theme Toggle (like rn-lekha) pinned cleanly at right of toolbar */}
+            {showThemeToggle && (
+              <TouchableOpacity
+                onPress={handleToggleTheme}
+                activeOpacity={0.7}
+                accessibilityLabel={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+                style={[
+                  styles.themeIconBtn,
+                  {
+                    backgroundColor: palette.toolbarBtnBg,
+                    borderColor: palette.toolbarBorder,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.themeIconGlyph,
+                    { color: darkMode ? '#fbbf24' : '#334155' },
+                  ]}
+                >
+                  {darkMode ? '☀' : '☾'}
+                </Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        )}
+
+        {/* Collapsible Vicharhub-Style Formulas Guide & Quick Insert Panel */}
+        {showFormulasHelp && (
+          <View
+            style={[
+              styles.formulasHelpBanner,
+              {
+                backgroundColor: palette.helpBg,
+                borderBottomColor: palette.helpBorder,
+              },
+            ]}
+          >
+            <View style={styles.formulasHelpHeader}>
+              <Text style={[styles.formulasHelpTitle, { color: palette.helpTitle }]}>
+                ∑ Supported Formulas (tap any to insert)
+              </Text>
+              <TouchableOpacity onPress={() => setShowFormulasHelp(false)} style={styles.helpCloseBtn}>
+                <Text style={{ color: palette.mutedText, fontSize: 15, fontWeight: '700' }}>✕</Text>
+              </TouchableOpacity>
+            </View>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.formulasHelpScroll}
+            >
+              {FORMULA_CATALOG.map((item) => (
+                <TouchableOpacity
+                  key={item.name}
+                  onPress={() => handleInsertFunction(item.name)}
+                  style={[
+                    styles.formulaHelpChip,
+                    {
+                      backgroundColor: palette.toolbarBtnBg,
+                      borderColor: palette.helpBorder,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.formulaHelpSig, { color: resolvedAccent }]}>
+                    ={item.signature}
+                  </Text>
+                  <Text style={[styles.formulaHelpDesc, { color: palette.mutedText }]}>
+                    {item.description}
+                  </Text>
+                </TouchableOpacity>
+              ))}
             </ScrollView>
           </View>
         )}
 
-        {/* 2. Top Formula Bar (Name Box + fx + Input) */}
+        {/* 2. Vicharhub-Style Formula Bar (Coordinate Badge + fx + Input) */}
         {showFormulaBar && (
           <View
             style={[
@@ -1858,7 +2405,15 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               },
             ]}
           >
-            <View style={[styles.nameBoxContainer, { borderRightColor: palette.border }]}>
+            <View
+              style={[
+                styles.nameBoxContainer,
+                {
+                  backgroundColor: palette.toolbarBg,
+                  borderColor: palette.toolbarDivider,
+                },
+              ]}
+            >
               <TextInput
                 value={nameBoxText}
                 onChangeText={setNameBoxText}
@@ -1873,38 +2428,66 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                   Platform.OS === 'web' && ({ outlineStyle: 'none' } as any),
                 ]}
               />
-              <Text style={[styles.nameBoxCaret, { color: palette.mutedText }]}>▾</Text>
             </View>
 
-            <View style={styles.fxContainer}>
-              <Text style={[styles.fxLabel, { color: palette.mutedText }]}>fx</Text>
-            </View>
+            <Text style={[styles.fxLabel, { color: palette.mutedText }]}>fx</Text>
 
-            <TextInput
-              ref={formulaInputRef}
-              value={displayedFormulaBarValue}
-              onChangeText={handleFormulaBarChange}
-              onFocus={() => {
-                const raw = data[selectedCell] || '';
-                formulaDraftRef.current = raw;
-                setFormulaDraft(raw);
-                setIsFormulaBarFocused(true);
-              }}
-              onBlur={() => {
-                commitPendingEdits();
-                setIsFormulaBarFocused(false);
-              }}
-              onSubmitEditing={handleFormulaBarSubmit}
-              editable={!readOnly}
-              placeholder=""
-              autoCapitalize="none"
-              autoCorrect={false}
+            <View
               style={[
-                styles.formulaInput,
-                { color: palette.cellText },
-                Platform.OS === 'web' && ({ outlineStyle: 'none' } as any),
+                styles.formulaInputBox,
+                {
+                  backgroundColor: palette.inputBg,
+                  borderColor: isFormulaBarFocused ? resolvedAccent : palette.border,
+                },
               ]}
-            />
+            >
+              <TextInput
+                ref={formulaInputRef}
+                value={displayedFormulaBarValue}
+                onChangeText={handleFormulaBarChange}
+                onFocus={() => {
+                  const raw = data[selectedCell] || '';
+                  formulaDraftRef.current = raw;
+                  setFormulaDraft(raw);
+                  setIsFormulaBarFocused(true);
+                }}
+                onKeyPress={(e: any) => {
+                  const key = e?.nativeEvent?.key;
+                  if (key === 'Enter') {
+                    e?.preventDefault?.();
+                    e?.stopPropagation?.();
+                    formulaEnterHandledRef.current = true;
+                    handleFormulaBarSubmit(Boolean(e?.nativeEvent?.shiftKey));
+                  }
+                }}
+                onSubmitEditing={() => {
+                  if (formulaEnterHandledRef.current) {
+                    formulaEnterHandledRef.current = false;
+                    return;
+                  }
+                  handleFormulaBarSubmit(false);
+                }}
+                onBlur={() => {
+                  if (formulaEnterHandledRef.current) {
+                    formulaEnterHandledRef.current = false;
+                  } else {
+                    commitPendingEdits();
+                  }
+                  setIsFormulaBarFocused(false);
+                }}
+                editable={!readOnly}
+                placeholder="Enter text, numbers, or formulas (e.g. =SUM(A1:A5))"
+                placeholderTextColor={palette.mutedText}
+                autoCapitalize="none"
+                autoCorrect={false}
+                returnKeyType="next"
+                style={[
+                  styles.formulaInput,
+                  { color: palette.cellText },
+                  Platform.OS === 'web' && ({ outlineStyle: 'none' } as any),
+                ]}
+              />
+            </View>
 
             {liveFormulaPreview !== null && (
               <View
@@ -1924,9 +2507,20 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           </View>
         )}
 
-        {/* 3. Main Scalable Grid with Pinned Column Letters (A-Z) & Row Numbers (1-50) */}
-        <View style={styles.gridArea}>
-          {/* Left Pinned Column: Corner + Memoized Row Numbers 1..50 */}
+        {/* 3. Main 2D-Virtualized Scalable Grid */}
+        <View
+          style={styles.gridArea}
+          onLayout={(e) => {
+            const { width, height } = e.nativeEvent.layout;
+            const innerW = Math.max(200, width - scaledHeaderWidth);
+            setGridSize((prev) =>
+              Math.abs(prev.width - innerW) < 4 && Math.abs(prev.height - height) < 4
+                ? prev
+                : { width: innerW, height }
+            );
+          }}
+        >
+          {/* Left Pinned Column: Corner + Windowed Row Numbers */}
           <View style={[styles.rowHeaderCol, { width: scaledHeaderWidth }]}>
             <Pressable
               onPress={() => {
@@ -1935,8 +2529,9 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 updateActiveSheet((s) => ({
                   ...s,
                   selectedCell: 'A1',
-                  selectionEnd: `${lastCol}${rows}`,
+                  selectionEnd: `${lastCol}${currentRows}`,
                 }));
+                focusGridContainer();
               }}
               style={[
                 styles.cornerHeader,
@@ -1947,7 +2542,9 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                   borderColor: palette.gridBorder,
                 },
               ]}
-            />
+            >
+              <Text style={[styles.cornerLabel, { color: palette.mutedText }]}>#</Text>
+            </Pressable>
 
             <ScrollView
               ref={rowHeaderScrollRef}
@@ -1955,7 +2552,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               showsVerticalScrollIndicator={false}
               contentContainerStyle={styles.gridVerticalPadding}
             >
-              {rowIndices.map((rowNum) => (
+              {rowHeaderTopSpacer > 0 && <View style={{ height: rowHeaderTopSpacer }} />}
+              {visibleRowIndices.map((rowNum) => (
                 <RowHeaderCell
                   key={rowNum}
                   rowNum={rowNum}
@@ -1970,34 +2568,53 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                   onPressRow={handlePressRowHeader}
                 />
               ))}
+              {rowHeaderBottomSpacer > 0 && <View style={{ height: rowHeaderBottomSpacer }} />}
             </ScrollView>
           </View>
 
-          {/* Right Scrollable Matrix: Pinned Column Header + Virtualized FlatList Rows */}
+          {/* Right Scrollable Matrix: Pinned Column Header + 2D Virtualized FlatList */}
           <ScrollView
             ref={horizontalScrollRef}
             horizontal
             showsHorizontalScrollIndicator={true}
             bounces={false}
+            scrollEventThrottle={16}
+            onScroll={(e) => {
+              const x = e.nativeEvent.contentOffset.x;
+              scrollXRef.current = x;
+              const visibleColsCount = Math.max(1, Math.ceil(gridSize.width / scaledCellWidth));
+              const start = Math.max(0, Math.floor(x / scaledCellWidth) - OVERSCAN_COLS);
+              const end = Math.min(currentCols - 1, start + visibleColsCount + OVERSCAN_COLS * 2);
+              if (start !== colWindow.start || end !== colWindow.end) {
+                setColWindow({ start, end });
+              }
+            }}
             style={styles.horizontalScroll}
           >
-            <View style={{ width: totalColsWidth, flex: 1 }}>
+            <View style={{ width: totalColsWidth, height: gridSize.height }}>
+              {/* Pinned Column Headers (2D Windowed) */}
               <View style={styles.row}>
-                {colLetters.map((col, colIdx) => (
-                  <ColHeaderCell
-                    key={col}
-                    col={col}
-                    width={scaledCellWidth}
-                    height={scaledCellHeight}
-                    isActive={
-                      selectionBounds !== null &&
-                      colIdx >= selectionBounds.minCol &&
-                      colIdx <= selectionBounds.maxCol
-                    }
-                    palette={palette}
-                    onPressCol={handlePressColHeader}
-                  />
-                ))}
+                {headerLeftSpacer > 0 && (
+                  <View style={{ width: headerLeftSpacer, height: scaledCellHeight }} />
+                )}
+                {slicedHeaderCols.map((col, offsetIdx) => {
+                  const colIdx = colWindow.start + offsetIdx;
+                  return (
+                    <ColHeaderCell
+                      key={col}
+                      col={col}
+                      width={scaledCellWidth}
+                      height={scaledCellHeight}
+                      isActive={
+                        selectionBounds !== null &&
+                        colIdx >= selectionBounds.minCol &&
+                        colIdx <= selectionBounds.maxCol
+                      }
+                      palette={palette}
+                      onPressCol={handlePressColHeader}
+                    />
+                  );
+                })}
               </View>
 
               <FlatList
@@ -2006,8 +2623,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 keyExtractor={(item) => String(item)}
                 renderItem={renderGridRow}
                 getItemLayout={getRowLayout}
-                initialNumToRender={22}
-                maxToRenderPerBatch={10}
+                initialNumToRender={24}
+                maxToRenderPerBatch={12}
                 updateCellsBatchingPeriod={16}
                 windowSize={5}
                 removeClippedSubviews={Platform.OS !== 'web'}
@@ -2015,10 +2632,27 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 bounces={false}
                 contentContainerStyle={styles.gridVerticalPadding}
                 onScroll={(e) => {
+                  const y = e.nativeEvent.contentOffset.y;
+                  scrollYRef.current = y;
                   rowHeaderScrollRef.current?.scrollTo({
-                    y: e.nativeEvent.contentOffset.y,
+                    y,
                     animated: false,
                   });
+                  const firstVisible = Math.floor(y / scaledCellHeight);
+                  const visibleCount = Math.max(1, Math.ceil(gridSize.height / scaledCellHeight));
+                  if (
+                    firstVisible < rowWindow.start + 4 ||
+                    firstVisible + visibleCount > rowWindow.end - 4
+                  ) {
+                    const nextStart = Math.max(0, firstVisible - OVERSCAN_ROWS);
+                    const nextEnd = Math.min(
+                      currentRows - 1,
+                      firstVisible + visibleCount + OVERSCAN_ROWS
+                    );
+                    if (nextStart !== rowWindow.start || nextEnd !== rowWindow.end) {
+                      setRowWindow({ start: nextStart, end: nextEnd });
+                    }
+                  }
                 }}
                 scrollEventThrottle={16}
                 onScrollToIndexFailed={() => {}}
@@ -2027,7 +2661,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           </ScrollView>
         </View>
 
-        {/* 4. Bottom Google Sheets Tab Bar */}
+        {/* 4. Bottom Sheet Tabs Bar + Vicharhub Row/Col Adder */}
         {showSheetTabs && (
           <View
             style={[
@@ -2038,23 +2672,30 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               },
             ]}
           >
+            {/* Left: Sheet Tabs + Add Sheet + All Sheets */}
             <View style={styles.sheetBarLeft}>
               <TouchableOpacity
                 onPress={() => handleAddSheet()}
-                style={styles.sheetIconBtn}
+                style={[
+                  styles.sheetIconBtn,
+                  { backgroundColor: palette.toolbarBtnBg, borderColor: palette.toolbarBorder },
+                ]}
                 accessibilityLabel="Add sheet"
               >
-                <Text style={[styles.sheetIconText, { color: palette.sheetTabText }]}>+</Text>
+                <Text style={[styles.sheetIconText, { color: palette.sheetTabActiveText }]}>+</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
                 onPress={() =>
                   setActivePopover(activePopover === 'sheetList' ? 'none' : 'sheetList')
                 }
-                style={styles.sheetIconBtn}
+                style={[
+                  styles.sheetIconBtn,
+                  { backgroundColor: palette.toolbarBtnBg, borderColor: palette.toolbarBorder },
+                ]}
                 accessibilityLabel="All sheets"
               >
-                <Text style={[styles.sheetIconText, { color: palette.sheetTabText }]}>≡</Text>
+                <Text style={[styles.sheetIconText, { color: palette.sheetTabActiveText }]}>≡</Text>
               </TouchableOpacity>
 
               <ScrollView
@@ -2072,12 +2713,25 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                         setMenuSheetId(sheet.id);
                         setActivePopover('sheetMenu');
                       }}
-                      activeOpacity={0.7}
+                      activeOpacity={0.75}
                       style={[
                         styles.sheetTab,
-                        isActive && { backgroundColor: palette.sheetTabActiveBg },
+                        {
+                          backgroundColor: isActive
+                            ? palette.sheetTabActiveBg
+                            : palette.sheetTabInactiveBg,
+                          borderColor: isActive ? palette.border : 'transparent',
+                        },
                       ]}
                     >
+                      <Text
+                        style={[
+                          styles.sheetTabDot,
+                          { color: isActive ? palette.emeraldAccent : palette.mutedText },
+                        ]}
+                      >
+                        ▦
+                      </Text>
                       <Text
                         style={[
                           styles.sheetTabText,
@@ -2115,24 +2769,65 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               </ScrollView>
             </View>
 
-            {rangeStats && (
-              <View
-                style={[
-                  styles.rangeStatsPill,
-                  { backgroundColor: palette.sheetTabActiveBg },
-                ]}
-              >
-                <Text
-                  style={[styles.rangeStatsText, { color: palette.sheetTabActiveText }]}
+            {/* Right: Stats + Vicharhub Quick Row/Column Adder */}
+            <View style={styles.sheetBarRight}>
+              {rangeStats && (
+                <View
+                  style={[
+                    styles.rangeStatsPill,
+                    { backgroundColor: palette.toolbarActiveBg },
+                  ]}
                 >
-                  Sum: {rangeStats.sum} · Avg: {rangeStats.avg}
+                  <Text
+                    style={[styles.rangeStatsText, { color: palette.toolbarActiveText }]}
+                  >
+                    Sum: {rangeStats.sum} · Avg: {rangeStats.avg}
+                  </Text>
+                </View>
+              )}
+
+              <View style={styles.rowColAdder}>
+                <Text style={[styles.adderLabel, { color: palette.mutedText }]}>
+                  {currentRows}×{currentCols}
                 </Text>
+                <TextInput
+                  value={rowsToAddText}
+                  onChangeText={(t) => setRowsToAddText(t.replace(/[^0-9]/g, ''))}
+                  keyboardType="number-pad"
+                  style={[
+                    styles.adderInput,
+                    {
+                      color: palette.cellText,
+                      backgroundColor: palette.inputBg,
+                      borderColor: palette.toolbarDivider,
+                    },
+                    Platform.OS === 'web' && ({ outlineStyle: 'none' } as any),
+                  ]}
+                />
+                <TouchableOpacity
+                  onPress={() => handleAddRows(parseInt(rowsToAddText, 10) || 10)}
+                  style={[
+                    styles.adderBtn,
+                    { backgroundColor: palette.toolbarBtnBg, borderColor: palette.toolbarBorder },
+                  ]}
+                >
+                  <Text style={[styles.adderBtnText, { color: palette.cellText }]}>+ Rows</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => handleAddColumns(1)}
+                  style={[
+                    styles.adderBtn,
+                    { backgroundColor: palette.toolbarBtnBg, borderColor: palette.toolbarBorder },
+                  ]}
+                >
+                  <Text style={[styles.adderBtnText, { color: palette.cellText }]}>+ Col</Text>
+                </TouchableOpacity>
               </View>
-            )}
+            </View>
           </View>
         )}
 
-        {/* Popovers / Menus */}
+        {/* Popovers / Modals */}
         {activePopover !== 'none' && (
           <Modal
             transparent
@@ -2155,7 +2850,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 onPress={(e) => e.stopPropagation()}
               >
                 {activePopover === 'zoom' && (
-                  <View>
+                  <View style={{ width: 160 }}>
                     <Text style={[styles.popoverTitle, { color: palette.cellText }]}>
                       Zoom Level
                     </Text>
@@ -2203,7 +2898,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                           setActivePopover('none');
                         }}
                       >
-                        <Text style={{ color: accentColor, fontSize: 12, fontWeight: '600' }}>
+                        <Text style={{ color: resolvedAccent, fontSize: 12, fontWeight: '600' }}>
                           Reset
                         </Text>
                       </TouchableOpacity>
@@ -2226,33 +2921,6 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                         />
                       ))}
                     </View>
-                  </View>
-                )}
-
-                {activePopover === 'functions' && (
-                  <View style={{ width: 290, maxHeight: 360 }}>
-                    <Text style={[styles.popoverTitle, { color: palette.cellText }]}>
-                      Insert Function
-                    </Text>
-                    <ScrollView showsVerticalScrollIndicator={true}>
-                      {FORMULA_CATALOG.map((item) => (
-                        <TouchableOpacity
-                          key={item.name}
-                          onPress={() => handleInsertFunction(item.name)}
-                          style={[
-                            styles.fnRow,
-                            { borderBottomColor: palette.gridBorder },
-                          ]}
-                        >
-                          <Text style={[styles.fnName, { color: accentColor }]}>
-                            {item.signature}
-                          </Text>
-                          <Text style={[styles.fnDesc, { color: palette.mutedText }]}>
-                            {item.description}
-                          </Text>
-                        </TouchableOpacity>
-                      ))}
-                    </ScrollView>
                   </View>
                 )}
 
@@ -2339,11 +3007,34 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                         onPress={() => handleDeleteSheet(menuSheetId)}
                         style={styles.popoverRow}
                       >
-                        <Text style={[styles.popoverRowText, { color: '#d93025' }]}>
+                        <Text style={[styles.popoverRowText, { color: '#ef4444' }]}>
                           Delete
                         </Text>
                       </TouchableOpacity>
                     )}
+                  </View>
+                )}
+
+                {activePopover === 'csvModal' && (
+                  <View style={{ width: 320, maxHeight: 360 }}>
+                    <View style={styles.popoverHeaderRow}>
+                      <Text style={[styles.popoverTitle, { color: palette.cellText }]}>
+                        CSV Export ({activeSheet.name})
+                      </Text>
+                      <TouchableOpacity onPress={() => setActivePopover('none')}>
+                        <Text style={{ color: resolvedAccent, fontWeight: '700' }}>Close</Text>
+                      </TouchableOpacity>
+                    </View>
+                    <ScrollView
+                      style={[
+                        styles.csvPreviewBox,
+                        { backgroundColor: palette.inputBg, borderColor: palette.border },
+                      ]}
+                    >
+                      <Text selectable style={{ color: palette.cellText, fontSize: 12 }}>
+                        {csvExportText || '(Empty sheet)'}
+                      </Text>
+                    </ScrollView>
                   </View>
                 )}
               </Pressable>
@@ -2385,7 +3076,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                     styles.renameInput,
                     {
                       color: palette.cellText,
-                      borderColor: accentColor,
+                      borderColor: resolvedAccent,
                       backgroundColor: palette.inputBg,
                     },
                   ]}
@@ -2399,7 +3090,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                   </TouchableOpacity>
                   <TouchableOpacity
                     onPress={handleCommitRename}
-                    style={[styles.renameSaveBtn, { backgroundColor: accentColor }]}
+                    style={[styles.renameSaveBtn, { backgroundColor: resolvedAccent }]}
                   >
                     <Text style={{ color: '#ffffff', fontWeight: '600' }}>Save</Text>
                   </TouchableOpacity>
@@ -2419,149 +3110,225 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
-  toolbarWrapper: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-  },
-  toolbarPill: {
+  toolbarBar: {
     flexDirection: 'row',
     alignItems: 'center',
+    borderBottomWidth: 1,
     paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 20,
-    gap: 2,
-    minHeight: 36,
+    paddingVertical: 7,
+    gap: 8,
+  },
+  toolbarScrollContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingRight: 6,
   },
   toolBtn: {
-    minWidth: 28,
-    height: 28,
-    borderRadius: 6,
+    minWidth: 34,
+    height: 34,
+    borderRadius: 7,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 5,
+    paddingHorizontal: 6,
   },
-  toolBtnCompact: {
-    width: 22,
-    height: 26,
-    borderRadius: 4,
+  toolWideBtn: {
+    height: 34,
+    borderRadius: 7,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  toolDropdownBtn: {
-    height: 28,
-    borderRadius: 6,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 7,
+    paddingHorizontal: 10,
   },
   toolDisabled: {
-    opacity: 0.35,
+    opacity: 0.38,
   },
   toolSymbol: {
-    fontSize: 15,
-    fontWeight: '500',
+    fontSize: 17,
+    fontWeight: '600',
   },
   toolText: {
-    fontSize: 14,
-    fontWeight: '600',
+    fontSize: 15,
+    fontWeight: '700',
   },
   toolTextSmall: {
-    fontSize: 12,
-    fontWeight: '600',
+    fontSize: 13,
+    fontWeight: '700',
   },
   toolTextTiny: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '700',
+  },
+  toolLabel: {
+    fontSize: 12.5,
+    fontWeight: '600',
   },
   toolDivider: {
     width: 1,
-    height: 18,
-    marginHorizontal: 5,
+    height: 22,
+    marginHorizontal: 4,
+  },
+  alignIconWrap: {
+    width: 15,
+    height: 12,
+    justifyContent: 'space-between',
+  },
+  alignLineLong: {
+    width: 15,
+    height: 2,
+    borderRadius: 1,
+  },
+  alignLineShort: {
+    width: 10,
+    height: 2,
+    borderRadius: 1,
   },
   fontSizeGroup: {
     flexDirection: 'row',
     alignItems: 'center',
+    height: 34,
+    borderRadius: 7,
+    borderWidth: 1,
+    paddingHorizontal: 3,
     gap: 2,
   },
-  fontSizeBox: {
-    minWidth: 26,
-    height: 22,
-    borderWidth: 1,
-    borderRadius: 4,
+  fontSizeStepBtn: {
+    width: 24,
+    height: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  fontSizeValBox: {
+    minWidth: 28,
+    height: 24,
+    borderLeftWidth: 1,
+    borderRightWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 4,
   },
   fontSizeNum: {
-    fontSize: 11.5,
-    fontWeight: '600',
+    fontSize: 12.5,
+    fontWeight: '700',
   },
   colorBtnInner: {
     alignItems: 'center',
     justifyContent: 'center',
   },
   colorUnderline: {
-    width: 14,
+    width: 15,
     height: 3,
     borderRadius: 1,
     marginTop: 1,
   },
+  themeIconBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  themeIconGlyph: {
+    fontSize: 17,
+    fontWeight: '700',
+  },
+  formulasHelpBanner: {
+    borderBottomWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  formulasHelpHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 6,
+  },
+  formulasHelpTitle: {
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  helpCloseBtn: {
+    padding: 4,
+  },
+  formulasHelpScroll: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingBottom: 2,
+  },
+  formulaHelpChip: {
+    borderWidth: 1,
+    borderRadius: 7,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    maxWidth: 220,
+  },
+  formulaHelpSig: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  formulaHelpDesc: {
+    fontSize: 11,
+    marginTop: 2,
+  },
   formulaBar: {
-    height: 34,
+    height: 44,
     flexDirection: 'row',
     alignItems: 'center',
     borderBottomWidth: 1,
+    paddingHorizontal: 10,
+    gap: 8,
   },
   nameBoxContainer: {
-    width: 82,
-    height: '100%',
-    flexDirection: 'row',
+    width: 74,
+    height: 30,
+    borderRadius: 6,
+    borderWidth: 1,
     alignItems: 'center',
-    paddingHorizontal: 8,
-    borderRightWidth: 1,
+    justifyContent: 'center',
+    paddingHorizontal: 6,
   },
   nameBoxInput: {
-    flex: 1,
+    width: '100%',
     fontSize: 12.5,
-    fontWeight: '500',
+    fontWeight: '700',
+    textAlign: 'center',
     padding: 0,
   },
-  nameBoxCaret: {
-    fontSize: 10,
-    marginLeft: 2,
-  },
-  fxContainer: {
-    paddingHorizontal: 10,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
   fxLabel: {
-    fontSize: 14,
+    fontSize: 15,
     fontStyle: 'italic',
     fontWeight: '700',
     fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif',
   },
-  formulaInput: {
+  formulaInputBox: {
     flex: 1,
-    height: '100%',
-    fontSize: 13,
-    paddingHorizontal: 4,
-    paddingVertical: 0,
+    height: 32,
+    borderRadius: 6,
+    borderWidth: 1,
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+  },
+  formulaInput: {
+    width: '100%',
+    fontSize: 13.5,
+    padding: 0,
   },
   formulaResultPill: {
-    marginRight: 8,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 10,
-    maxWidth: 140,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 12,
+    maxWidth: 150,
   },
   formulaResultText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '700',
   },
   gridArea: {
     flex: 1,
     flexDirection: 'row',
+    overflow: 'hidden',
   },
   rowHeaderCol: {
     zIndex: 2,
@@ -2569,6 +3336,12 @@ const styles = StyleSheet.create({
   cornerHeader: {
     borderRightWidth: 1,
     borderBottomWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cornerLabel: {
+    fontSize: 11,
+    fontWeight: '700',
   },
   rowHeaderCell: {
     borderRightWidth: 1,
@@ -2588,14 +3361,14 @@ const styles = StyleSheet.create({
     ...(Platform.OS === 'web' && ({ userSelect: 'none' } as any)),
   },
   headerText: {
-    fontSize: 11.5,
-    fontWeight: '500',
+    fontSize: 12.5,
+    fontWeight: '600',
   },
   headerTextBold: {
-    fontWeight: '700',
+    fontWeight: '800',
   },
   gridVerticalPadding: {
-    paddingBottom: 24,
+    paddingBottom: 28,
   },
   row: {
     flexDirection: 'row',
@@ -2604,7 +3377,7 @@ const styles = StyleSheet.create({
     borderRightWidth: 0.5,
     borderBottomWidth: 0.5,
     justifyContent: 'center',
-    paddingHorizontal: 5,
+    paddingHorizontal: 7,
     position: 'relative',
   },
   cellText: {
@@ -2620,68 +3393,110 @@ const styles = StyleSheet.create({
     position: 'absolute',
     right: -4,
     bottom: -4,
-    width: 7,
-    height: 7,
+    width: 8,
+    height: 8,
     borderWidth: 1,
   },
   sheetBar: {
-    height: 38,
+    height: 46,
     borderTopWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 8,
+    paddingHorizontal: 10,
+    gap: 8,
   },
   sheetBarLeft: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 2,
+    gap: 5,
   },
   sheetIconBtn: {
     width: 30,
     height: 30,
-    borderRadius: 15,
+    borderRadius: 6,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
   sheetIconText: {
-    fontSize: 18,
-    fontWeight: '500',
+    fontSize: 17,
+    fontWeight: '600',
   },
   sheetTabsScroll: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 4,
+    gap: 6,
+    paddingHorizontal: 2,
   },
   sheetTab: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: 6,
     paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderRadius: 6,
+    paddingVertical: 6,
+    borderRadius: 7,
+    borderWidth: 1,
+  },
+  sheetTabDot: {
+    fontSize: 12,
   },
   sheetTabText: {
-    fontSize: 12.5,
+    fontSize: 13,
   },
   sheetTabCaret: {
-    fontSize: 10,
+    fontSize: 11,
+  },
+  sheetBarRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   rangeStatsPill: {
     paddingHorizontal: 10,
-    paddingVertical: 4,
+    paddingVertical: 5,
     borderRadius: 12,
-    marginLeft: 6,
   },
   rangeStatsText: {
-    fontSize: 11,
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  rowColAdder: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  adderLabel: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    marginRight: 2,
+  },
+  adderInput: {
+    width: 44,
+    height: 28,
+    borderRadius: 6,
+    borderWidth: 1,
+    textAlign: 'center',
+    fontSize: 12,
+    fontWeight: '600',
+    padding: 0,
+  },
+  adderBtn: {
+    height: 28,
+    paddingHorizontal: 9,
+    borderRadius: 6,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  adderBtnText: {
+    fontSize: 12,
     fontWeight: '600',
   },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.22)',
+    backgroundColor: 'rgba(0,0,0,0.32)',
     justifyContent: 'center',
     alignItems: 'center',
     padding: 20,
@@ -2689,12 +3504,12 @@ const styles = StyleSheet.create({
   popoverCard: {
     borderRadius: 10,
     borderWidth: 1,
-    padding: 12,
+    padding: 14,
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.16,
-    shadowRadius: 12,
-    elevation: 8,
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.2,
+    shadowRadius: 14,
+    elevation: 10,
   },
   popoverHeaderRow: {
     flexDirection: 'row',
@@ -2703,13 +3518,13 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   popoverTitle: {
-    fontSize: 13,
+    fontSize: 13.5,
     fontWeight: '700',
     marginBottom: 8,
   },
   popoverRow: {
     paddingHorizontal: 10,
-    paddingVertical: 8,
+    paddingVertical: 9,
     borderRadius: 6,
   },
   popoverRowText: {
@@ -2722,22 +3537,16 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   colorSwatch: {
-    width: 22,
-    height: 22,
-    borderRadius: 4,
+    width: 24,
+    height: 24,
+    borderRadius: 5,
     borderWidth: 0.5,
   },
-  fnRow: {
-    paddingVertical: 8,
-    borderBottomWidth: 0.5,
-  },
-  fnName: {
-    fontSize: 12.5,
-    fontWeight: '700',
-  },
-  fnDesc: {
-    fontSize: 11,
-    marginTop: 2,
+  csvPreviewBox: {
+    borderWidth: 1,
+    borderRadius: 6,
+    padding: 10,
+    maxHeight: 240,
   },
   renameInput: {
     borderWidth: 1.5,
