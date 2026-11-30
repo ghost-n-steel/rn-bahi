@@ -19,6 +19,7 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { FORMULA_CATALOG, PALETTE_COLORS, ZOOM_LEVELS } from './constants';
@@ -50,6 +51,7 @@ import { flushWorkbook, loadWorkbook, saveWorkbook } from './storage';
 import {
   BahiSpreadsheetProps,
   BahiSpreadsheetRef,
+  CellBorderType,
   CellFormat,
   CellFormatMap,
   CellGrid,
@@ -260,6 +262,77 @@ const AlignIcon = memo(({ type, color }: { type: TextAlign; color: string }) => 
 });
 AlignIcon.displayName = 'AlignIcon';
 
+const BORDER_PRESETS: Array<{ type: CellBorderType; label: string }> = [
+  { type: 'all', label: 'All' },
+  { type: 'inner', label: 'Inner' },
+  { type: 'horizontal', label: 'Horiz' },
+  { type: 'vertical', label: 'Vert' },
+  { type: 'box', label: 'Outer' },
+  { type: 'left', label: 'Left' },
+  { type: 'top', label: 'Top' },
+  { type: 'right', label: 'Right' },
+  { type: 'bottom', label: 'Bottom' },
+  { type: 'none', label: 'Clear' },
+];
+
+const BORDER_SWATCHES = [
+  '#000000',
+  '#52525b',
+  '#ef4444',
+  '#f97316',
+  '#eab308',
+  '#16a34a',
+  '#0ea5e9',
+  '#4f46e5',
+  '#9333ea',
+];
+
+const SHEET_TAB_COLORS = [
+  '#ef4444',
+  '#f97316',
+  '#eab308',
+  '#22c55e',
+  '#14b8a6',
+  '#3b82f6',
+  '#6366f1',
+  '#a855f7',
+  '#ec4899',
+  '#64748b',
+];
+
+const BorderDiagramIcon = memo(
+  ({ type, color, faintColor }: { type: CellBorderType; color: string; faintColor: string }) => {
+    const top = type === 'all' || type === 'box' || type === 'top';
+    const bottom = type === 'all' || type === 'box' || type === 'bottom';
+    const left = type === 'all' || type === 'box' || type === 'left';
+    const right = type === 'all' || type === 'box' || type === 'right';
+    const innerH = type === 'all' || type === 'inner' || type === 'horizontal';
+    const innerV = type === 'all' || type === 'inner' || type === 'vertical';
+
+    return (
+      <View style={styles.borderDiagWrap}>
+        {/* Faint base 2x2 guides */}
+        <View style={[styles.borderDiagBase, { borderColor: faintColor }]}>
+          <View style={[styles.borderDiagGuideH, { backgroundColor: faintColor }]} />
+          <View style={[styles.borderDiagGuideV, { backgroundColor: faintColor }]} />
+        </View>
+
+        {/* Active segments */}
+        {top && <View style={[styles.borderDiagTop, { backgroundColor: color }]} />}
+        {bottom && <View style={[styles.borderDiagBottom, { backgroundColor: color }]} />}
+        {left && <View style={[styles.borderDiagLeft, { backgroundColor: color }]} />}
+        {right && <View style={[styles.borderDiagRight, { backgroundColor: color }]} />}
+        {innerH && <View style={[styles.borderDiagInnerH, { backgroundColor: color }]} />}
+        {innerV && <View style={[styles.borderDiagInnerV, { backgroundColor: color }]} />}
+        {type === 'none' && (
+          <View style={[styles.borderDiagSlash, { backgroundColor: '#ef4444' }]} />
+        )}
+      </View>
+    );
+  }
+);
+BorderDiagramIcon.displayName = 'BorderDiagramIcon';
+
 // --- Memoized Column & Row Header Cells ---
 
 interface ColHeaderCellProps {
@@ -269,8 +342,11 @@ interface ColHeaderCellProps {
   height: number;
   isActive: boolean;
   isPrimaryCol: boolean;
+  isDropColTarget: boolean;
   palette: PaletteTheme;
   onPressCol: (col: string) => void;
+  onColMouseDown: (colIndex: number, startMove: boolean) => void;
+  onColMouseEnter: (colIndex: number) => void;
   onOpenColMenu: (col: string, colIndex: number, clientX: number, clientY: number) => void;
 }
 
@@ -282,18 +358,64 @@ const ColHeaderCell = memo(
     height,
     isActive,
     isPrimaryCol,
+    isDropColTarget,
     palette,
     onPressCol,
+    onColMouseDown,
+    onColMouseEnter,
     onOpenColMenu,
   }: ColHeaderCellProps) => {
     const [hovered, setHovered] = useState(false);
+    const [grabHover, setGrabHover] = useState(false);
     const showCaret = Platform.OS === 'web' ? hovered || isPrimaryCol : isPrimaryCol;
+
+    useEffect(() => {
+      if (!isActive && grabHover) setGrabHover(false);
+    }, [isActive, grabHover]);
 
     const webProps: any =
       Platform.OS === 'web'
         ? {
-            onMouseEnter: () => setHovered(true),
-            onMouseLeave: () => setHovered(false),
+            onMouseMove: (e: any) => {
+              if (!isActive || !e?.currentTarget?.getBoundingClientRect) {
+                if (grabHover) setGrabHover(false);
+                return;
+              }
+              const rect = e.currentTarget.getBoundingClientRect();
+              const x = e.clientX - rect.left;
+              const y = e.clientY - rect.top;
+              const inCaretArea = x >= rect.width - 24 && y >= 4 && y <= rect.height - 4;
+              const onEdge =
+                !inCaretArea &&
+                (x <= 6 || x >= rect.width - 6 || y <= 5 || y >= rect.height - 5);
+              if (onEdge !== grabHover) setGrabHover(onEdge);
+            },
+            onMouseEnter: () => {
+              setHovered(true);
+              onColMouseEnter(colIndex);
+            },
+            onMouseLeave: () => {
+              setHovered(false);
+              if (grabHover) setGrabHover(false);
+            },
+            onMouseDown: (e: any) => {
+              if (e?.button !== 0) return;
+              if (isActive && e?.currentTarget?.getBoundingClientRect) {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const x = e.clientX - rect.left;
+                const y = e.clientY - rect.top;
+                const inCaretArea = x >= rect.width - 24 && y >= 4 && y <= rect.height - 4;
+                const onEdge =
+                  !inCaretArea &&
+                  (x <= 6 || x >= rect.width - 6 || y <= 5 || y >= rect.height - 5);
+                if (onEdge) {
+                  e?.preventDefault?.();
+                }
+                onColMouseDown(colIndex, onEdge);
+                return;
+              }
+              onColMouseDown(colIndex, false);
+            },
             onContextMenu: (e: any) => {
               e?.preventDefault?.();
               e?.stopPropagation?.();
@@ -318,6 +440,12 @@ const ColHeaderCell = memo(
             borderBottomColor: palette.selectionBorder,
             borderBottomWidth: 2,
           },
+          isDropColTarget && {
+            borderLeftColor: palette.selectionBorder,
+            borderLeftWidth: 2.5,
+          },
+          Platform.OS === 'web' && ({ outlineStyle: 'none', outlineWidth: 0 } as any),
+          Platform.OS === 'web' && grabHover && ({ cursor: 'grab' } as any),
         ]}
         {...webProps}
       >
@@ -345,6 +473,7 @@ const ColHeaderCell = memo(
               }
               onOpenColMenu(col, colIndex, x, y);
             }}
+            {...(Platform.OS === 'web' ? ({ onMouseDown: (e: any) => e?.stopPropagation?.() } as any) : {})}
             hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
             style={[
               styles.colCaretBtn,
@@ -352,6 +481,7 @@ const ColHeaderCell = memo(
                 backgroundColor: isActive ? palette.cellBg : palette.toolbarBtnBg,
                 borderColor: palette.toolbarDivider,
               },
+              Platform.OS === 'web' && ({ outlineStyle: 'none', outlineWidth: 0 } as any),
             ]}
           >
             <Text style={[styles.colCaretGlyph, { color: palette.cellText }]}>▾</Text>
@@ -369,6 +499,7 @@ interface RowHeaderCellProps {
   width: number;
   height: number;
   isActive: boolean;
+  isPrimaryRow: boolean;
   isDropRowTarget: boolean;
   palette: PaletteTheme;
   onPressRow: (rowNum: number) => void;
@@ -383,6 +514,7 @@ const RowHeaderCell = memo(
     width,
     height,
     isActive,
+    isPrimaryRow,
     isDropRowTarget,
     palette,
     onPressRow,
@@ -390,7 +522,9 @@ const RowHeaderCell = memo(
     onRowMouseEnter,
     onOpenRowMenu,
   }: RowHeaderCellProps) => {
+    const [hovered, setHovered] = useState(false);
     const [grabHover, setGrabHover] = useState(false);
+    const showCaret = Platform.OS === 'web' ? hovered || isPrimaryRow : isPrimaryRow;
 
     useEffect(() => {
       if (!isActive && grabHover) setGrabHover(false);
@@ -400,27 +534,39 @@ const RowHeaderCell = memo(
       Platform.OS === 'web'
         ? {
             onMouseMove: (e: any) => {
-              if (!isActive || !e?.currentTarget?.getBoundingClientRect) return;
+              if (!isActive || !e?.currentTarget?.getBoundingClientRect) {
+                if (grabHover) setGrabHover(false);
+                return;
+              }
               const rect = e.currentTarget.getBoundingClientRect();
+              const x = e.clientX - rect.left;
               const y = e.clientY - rect.top;
-              const onEdge = y <= 5 || y >= rect.height - 5;
+              const inCaretArea = x >= rect.width - 18 && y >= 4 && y <= rect.height - 4;
+              const onEdge = !inCaretArea && (y <= 5 || y >= rect.height - 5);
               if (onEdge !== grabHover) setGrabHover(onEdge);
             },
+            onMouseEnter: () => {
+              setHovered(true);
+              onRowMouseEnter(rowNum);
+            },
             onMouseLeave: () => {
+              setHovered(false);
               if (grabHover) setGrabHover(false);
             },
             onMouseDown: (e: any) => {
               if (e?.button !== 0) return;
               if (isActive && e?.currentTarget?.getBoundingClientRect) {
                 const rect = e.currentTarget.getBoundingClientRect();
+                const x = e.clientX - rect.left;
                 const y = e.clientY - rect.top;
-                const onEdge = y <= 5 || y >= rect.height - 5;
+                const inCaretArea = x >= rect.width - 18 && y >= 4 && y <= rect.height - 4;
+                const onEdge = !inCaretArea && (y <= 5 || y >= rect.height - 5);
+                if (onEdge) e?.preventDefault?.();
                 onRowMouseDown(rowNum, onEdge);
                 return;
               }
               onRowMouseDown(rowNum, false);
             },
-            onMouseEnter: () => onRowMouseEnter(rowNum),
             onContextMenu: (e: any) => {
               e?.preventDefault?.();
               e?.stopPropagation?.();
@@ -449,6 +595,7 @@ const RowHeaderCell = memo(
             borderTopColor: palette.selectionBorder,
             borderTopWidth: 2.5,
           },
+          Platform.OS === 'web' && ({ outlineStyle: 'none', outlineWidth: 0 } as any),
           Platform.OS === 'web' && grabHover && ({ cursor: 'grab' } as any),
         ]}
         {...webProps}
@@ -457,12 +604,41 @@ const RowHeaderCell = memo(
           numberOfLines={1}
           style={[
             styles.headerText,
+            showCaret && { paddingRight: 13 },
             { color: isActive ? palette.activeHeaderText : palette.headerText },
             isActive && styles.headerTextBold,
           ]}
         >
           {rowNum}
         </Text>
+
+        {showCaret && (
+          <Pressable
+            onPress={(e: any) => {
+              e?.stopPropagation?.();
+              let x = 76;
+              let y = 200;
+              if (Platform.OS === 'web' && e?.currentTarget?.getBoundingClientRect) {
+                const rect = e.currentTarget.getBoundingClientRect();
+                x = rect.right + 4;
+                y = rect.top;
+              }
+              onOpenRowMenu(rowNum, x, y);
+            }}
+            {...(Platform.OS === 'web' ? ({ onMouseDown: (e: any) => e?.stopPropagation?.() } as any) : {})}
+            hitSlop={{ top: 5, bottom: 5, left: 4, right: 4 }}
+            style={[
+              styles.rowCaretBtn,
+              {
+                backgroundColor: isActive ? palette.cellBg : palette.toolbarBtnBg,
+                borderColor: palette.toolbarDivider,
+              },
+              Platform.OS === 'web' && ({ outlineStyle: 'none', outlineWidth: 0 } as any),
+            ]}
+          >
+            <Text style={[styles.rowCaretGlyph, { color: palette.cellText }]}>▾</Text>
+          </Pressable>
+        )}
       </Pressable>
     );
   }
@@ -557,13 +733,27 @@ const GridCell = memo(
           ? palette.formulaText
           : palette.cellText;
 
-    const hasBoxBorder = cellFormat?.border === 'box' || cellFormat?.border === 'all';
-    const hasBottomBorder = cellFormat?.border === 'bottom';
+    const fmtBorderColor = cellFormat?.borderColor || palette.cellText;
+    const legacyBox = cellFormat?.border === 'box' || cellFormat?.border === 'all';
+    const customTop = Boolean(cellFormat?.borderTop || legacyBox || cellFormat?.border === 'top');
+    const customBottom = Boolean(
+      cellFormat?.borderBottom || legacyBox || cellFormat?.border === 'bottom'
+    );
+    const customLeft = Boolean(cellFormat?.borderLeft || legacyBox || cellFormat?.border === 'left');
+    const customRight = Boolean(
+      cellFormat?.borderRight || legacyBox || cellFormat?.border === 'right'
+    );
+    const hasCustomBorder = customTop || customBottom || customLeft || customRight;
 
     const edgeTop = (rangeEdgeMask & EDGE_TOP) !== 0;
     const edgeBottom = (rangeEdgeMask & EDGE_BOTTOM) !== 0;
     const edgeLeft = (rangeEdgeMask & EDGE_LEFT) !== 0;
     const edgeRight = (rangeEdgeMask & EDGE_RIGHT) !== 0;
+
+    const selTop = (isSelected && !isMultiRange) || ((isSelected || isInRange) && edgeTop);
+    const selBottom = (isSelected && !isMultiRange) || ((isSelected || isInRange) && edgeBottom);
+    const selLeft = (isSelected && !isMultiRange) || ((isSelected || isInRange) && edgeLeft);
+    const selRight = (isSelected && !isMultiRange) || ((isSelected || isInRange) && edgeRight);
 
     const webCellEvents: any =
       Platform.OS === 'web'
@@ -582,6 +772,7 @@ const GridCell = memo(
             onMouseDown: (e: any) => {
               if (isEditing) return;
               if (e?.button === 0) {
+                e?.preventDefault?.();
                 const startMove =
                   (isSelected || isInRange) &&
                   isPointerOnSelectionEdge(e, isSelected, rangeEdgeMask);
@@ -616,44 +807,41 @@ const GridCell = memo(
             width,
             height,
             backgroundColor: bgColor,
-            borderColor: palette.gridBorder,
-          },
-          hasBoxBorder && {
-            borderColor: palette.cellText,
-            borderWidth: 1,
-          },
-          hasBottomBorder && {
-            borderBottomColor: palette.cellText,
-            borderBottomWidth: 1.5,
-          },
-          isInRange && !isSelected && {
-            borderTopColor: edgeTop ? palette.selectionBorder : palette.gridBorder,
-            borderBottomColor: edgeBottom ? palette.selectionBorder : palette.gridBorder,
-            borderLeftColor: edgeLeft ? palette.selectionBorder : palette.gridBorder,
-            borderRightColor: edgeRight ? palette.selectionBorder : palette.gridBorder,
-            borderTopWidth: edgeTop ? 2 : 0,
-            borderBottomWidth: edgeBottom ? 2 : 0.5,
-            borderLeftWidth: edgeLeft ? 2 : 0,
-            borderRightWidth: edgeRight ? 2 : 0.5,
-          },
-          isSelected && !isMultiRange && {
-            borderColor: palette.selectionBorder,
-            borderWidth: 2,
-            zIndex: 20,
-          },
-          isSelected && isMultiRange && {
-            borderTopColor: edgeTop ? palette.selectionBorder : palette.gridBorder,
-            borderBottomColor: edgeBottom ? palette.selectionBorder : palette.gridBorder,
-            borderLeftColor: edgeLeft ? palette.selectionBorder : palette.gridBorder,
-            borderRightColor: edgeRight ? palette.selectionBorder : palette.gridBorder,
-            borderTopWidth: edgeTop ? 2 : 0,
-            borderBottomWidth: edgeBottom ? 2 : 0.5,
-            borderLeftWidth: edgeLeft ? 2 : 0,
-            borderRightWidth: edgeRight ? 2 : 0.5,
-            zIndex: 15,
+            borderTopWidth: selTop ? 2 : customTop ? 1.5 : 0,
+            borderBottomWidth: selBottom ? 2 : customBottom ? 1.5 : 1,
+            borderLeftWidth: selLeft ? 2 : customLeft ? 1.5 : 0,
+            borderRightWidth: selRight ? 2 : customRight ? 1.5 : 1,
+            borderTopColor: selTop
+              ? palette.selectionBorder
+              : customTop
+                ? fmtBorderColor
+                : palette.gridBorder,
+            borderBottomColor: selBottom
+              ? palette.selectionBorder
+              : customBottom
+                ? fmtBorderColor
+                : palette.gridBorder,
+            borderLeftColor: selLeft
+              ? palette.selectionBorder
+              : customLeft
+                ? fmtBorderColor
+                : palette.gridBorder,
+            borderRightColor: selRight
+              ? palette.selectionBorder
+              : customRight
+                ? fmtBorderColor
+                : palette.gridBorder,
+            zIndex: isRangeCorner
+              ? 25
+              : isSelected && !isMultiRange
+                ? 20
+                : isSelected || isInRange
+                  ? 15
+                  : hasCustomBorder
+                    ? 5
+                    : 1,
           },
           isRangeCorner && {
-            zIndex: 25,
             overflow: 'visible',
           },
           isDropTarget && {
@@ -663,6 +851,7 @@ const GridCell = memo(
             backgroundColor: palette.selectedRangeBg,
             zIndex: 12,
           },
+          Platform.OS === 'web' && ({ outlineStyle: 'none', outlineWidth: 0 } as any),
           Platform.OS === 'web' && !isEditing && ({ userSelect: 'none' } as any),
           Platform.OS === 'web' && grabHover && !isEditing && ({ cursor: 'grab' } as any),
         ]}
@@ -907,6 +1096,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     }: BahiSpreadsheetProps,
     ref: React.Ref<BahiSpreadsheetRef>
   ) => {
+    const { width: windowWidth } = useWindowDimensions();
+    const isCompact = Platform.OS !== 'web' || windowWidth < 680;
     const initialThemeProp: ThemeMode = isDark || theme === 'dark' ? 'dark' : 'light';
     const defaultColCount = Array.isArray(columns) ? columns.length : Math.max(1, columns);
 
@@ -986,18 +1177,23 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       | 'zoom'
       | 'textColor'
       | 'fillColor'
+      | 'borders'
       | 'sheetList'
       | 'sheetMenu'
       | 'csvModal'
       | 'colStats'
     >('none');
+    const [selectedBorderColor, setSelectedBorderColor] = useState<string | null>(null);
     const [csvExportText, setCsvExportText] = useState<string>('');
     const [colStats, setColStats] = useState<ColumnStats | null>(null);
     const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
     const [tooltip, setTooltip] = useState<TooltipState | null>(null);
     const [dropPreviewBounds, setDropPreviewBounds] = useState<RangeBounds | null>(null);
     const [dropRowTarget, setDropRowTarget] = useState<number | null>(null);
+    const [dropColTarget, setDropColTarget] = useState<number | null>(null);
     const [menuSheetId, setMenuSheetId] = useState<string | null>(null);
+    const [sheetMenuAnchor, setSheetMenuAnchor] = useState<{ x: number; y: number } | null>(null);
+    const [showSheetColorPicker, setShowSheetColorPicker] = useState<boolean>(false);
     const [renamingSheetId, setRenamingSheetId] = useState<string | null>(null);
     const [renameText, setRenameText] = useState<string>('');
 
@@ -1038,6 +1234,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       | null
       | { kind: 'cell'; grabOffsetCol: number; grabOffsetRow: number; sourceBounds: RangeBounds; destCol: number; destRow: number }
       | { kind: 'row'; startRow: number; count: number; destRow: number }
+      | { kind: 'col'; startCol: number; count: number; destCol: number }
     >(null);
     const tooltipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -1111,6 +1308,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           moveDragRef.current = null;
           setDropPreviewBounds(null);
           setDropRowTarget(null);
+          setDropColTarget(null);
           suppressNextPressRef.current = true;
           setTimeout(() => {
             suppressNextPressRef.current = false;
@@ -1123,6 +1321,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           } else if (drag.kind === 'row') {
             if (drag.destRow !== drag.startRow) {
               stateRef.current.commitRowBlockMove(drag.startRow, drag.count, drag.destRow);
+            }
+          } else if (drag.kind === 'col') {
+            if (drag.destCol !== drag.startCol) {
+              stateRef.current.commitColBlockMove(drag.startCol, drag.count, drag.destCol);
             }
           }
           return;
@@ -1211,7 +1413,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         toolbarActiveText: darkMode ? '#a5b4fc' : '#4338ca',
         formulaBarBg: darkMode ? '#09090b' : '#ffffff',
         border: darkMode ? '#27272a' : '#e4e4e7',
-        gridBorder: darkMode ? '#27272a' : '#e4e4e7',
+        gridBorder: darkMode ? '#2e2e33' : '#d4d4d8',
         headerBg: darkMode ? '#09090b' : '#f4f4f5',
         headerText: darkMode ? '#a1a1aa' : '#52525b',
         activeHeaderBg: darkMode ? 'rgba(99, 102, 241, 0.25)' : '#e0e7ff',
@@ -1791,6 +1993,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       focusGridContainer,
       commitCellRangeMove,
       commitRowBlockMove,
+      commitColBlockMove,
     });
     stateRef.current = {
       editingCell,
@@ -1810,6 +2013,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       focusGridContainer,
       commitCellRangeMove,
       commitRowBlockMove,
+      commitColBlockMove,
     };
 
     const handleCellMouseDown = useCallback(
@@ -1943,6 +2147,34 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         if (clamped !== drag.destRow) {
           drag.destRow = clamped;
           setDropRowTarget(clamped);
+        }
+      }
+    }, []);
+
+    const handleColMouseDown = useCallback((colIndex: number, startMove: boolean) => {
+      const st = stateRef.current;
+      setContextMenu(null);
+      if (startMove && !st.readOnly && st.selectionBounds) {
+        const count = st.selectionBounds.maxCol - st.selectionBounds.minCol + 1;
+        moveDragRef.current = {
+          kind: 'col',
+          startCol: st.selectionBounds.minCol,
+          count,
+          destCol: st.selectionBounds.minCol,
+        };
+        setDropColTarget(st.selectionBounds.minCol);
+        suppressNextPressRef.current = true;
+      }
+    }, []);
+
+    const handleColMouseEnter = useCallback((colIndex: number) => {
+      if (moveDragRef.current && moveDragRef.current.kind === 'col') {
+        const drag = moveDragRef.current;
+        const maxStart = Math.max(0, stateRef.current.currentCols - drag.count);
+        const clamped = Math.max(0, Math.min(maxStart, colIndex));
+        if (clamped !== drag.destCol) {
+          drag.destCol = clamped;
+          setDropColTarget(clamped);
         }
       }
     }, []);
@@ -2309,6 +2541,100 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       [readOnly, commitPendingEdits, selectedCell, selectionEnd, updateActiveSheet]
     );
 
+    const applyBorderToSelection = useCallback(
+      (mode: CellBorderType, explicitColor?: string) => {
+        if (readOnly) return;
+        commitPendingEdits();
+        const b = selectionBounds || {
+          minCol: selectedParsed?.colIndex ?? 0,
+          maxCol: selectedParsed?.colIndex ?? 0,
+          minRow: selectedParsed?.row ?? 1,
+          maxRow: selectedParsed?.row ?? 1,
+        };
+        const total = (b.maxCol - b.minCol + 1) * (b.maxRow - b.minRow + 1);
+        if (total > 10000) return;
+
+        const colorToUse = explicitColor ?? selectedBorderColor ?? undefined;
+
+        updateActiveSheet((s) => {
+          const nextFormats = { ...s.formats };
+          for (let c = b.minCol; c <= b.maxCol; c++) {
+            const colL = colIndexToLetter(c);
+            const isLeft = c === b.minCol;
+            const isRight = c === b.maxCol;
+            for (let r = b.minRow; r <= b.maxRow; r++) {
+              const id = `${colL}${r}`;
+              const isTop = r === b.minRow;
+              const isBottom = r === b.maxRow;
+              const prev = nextFormats[id] || {};
+
+              if (mode === 'none') {
+                const updated: CellFormat = { ...prev };
+                delete updated.border;
+                delete updated.borderColor;
+                delete updated.borderTop;
+                delete updated.borderBottom;
+                delete updated.borderLeft;
+                delete updated.borderRight;
+                nextFormats[id] = updated;
+                continue;
+              }
+
+              let addTop = false;
+              let addBottom = false;
+              let addLeft = false;
+              let addRight = false;
+
+              if (mode === 'all') {
+                addTop = true;
+                addBottom = true;
+                addLeft = true;
+                addRight = true;
+              } else if (mode === 'box') {
+                addTop = isTop;
+                addBottom = isBottom;
+                addLeft = isLeft;
+                addRight = isRight;
+              } else if (mode === 'inner') {
+                addTop = !isTop;
+                addBottom = !isBottom;
+                addLeft = !isLeft;
+                addRight = !isRight;
+              } else if (mode === 'horizontal') {
+                addTop = !isTop;
+                addBottom = !isBottom;
+              } else if (mode === 'vertical') {
+                addLeft = !isLeft;
+                addRight = !isRight;
+              } else if (mode === 'left') {
+                addLeft = isLeft;
+              } else if (mode === 'right') {
+                addRight = isRight;
+              } else if (mode === 'top') {
+                addTop = isTop;
+              } else if (mode === 'bottom') {
+                addBottom = isBottom;
+              }
+
+              if (addTop || addBottom || addLeft || addRight) {
+                nextFormats[id] = {
+                  ...prev,
+                  border: mode,
+                  borderColor: colorToUse ?? prev.borderColor,
+                  borderTop: prev.borderTop || addTop || undefined,
+                  borderBottom: prev.borderBottom || addBottom || undefined,
+                  borderLeft: prev.borderLeft || addLeft || undefined,
+                  borderRight: prev.borderRight || addRight || undefined,
+                };
+              }
+            }
+          }
+          return { ...s, formats: nextFormats };
+        }, true);
+      },
+      [readOnly, commitPendingEdits, selectionBounds, selectedParsed, selectedBorderColor, updateActiveSheet]
+    );
+
     const clearFormattingOnSelection = useCallback(() => {
       if (readOnly) return;
       const targetIds = getSelectedCellIds(selectedCell, selectionEnd);
@@ -2442,6 +2768,29 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       },
       [activeSheetId]
     );
+
+    const handleMoveSheet = useCallback((sheetId: string, delta: -1 | 1) => {
+      setActivePopover('none');
+      setShowSheetColorPicker(false);
+      setSheets((prev) => {
+        const idx = prev.findIndex((s) => s.id === sheetId);
+        if (idx === -1) return prev;
+        const nextIdx = idx + delta;
+        if (nextIdx < 0 || nextIdx >= prev.length) return prev;
+        const next = [...prev];
+        const [item] = next.splice(idx, 1);
+        next.splice(nextIdx, 0, item);
+        return next;
+      });
+    }, []);
+
+    const handleSetSheetColor = useCallback((sheetId: string, color?: string) => {
+      setSheets((prev) =>
+        prev.map((s) => (s.id === sheetId ? { ...s, tabColor: color } : s))
+      );
+      setShowSheetColorPicker(false);
+      setActivePopover('none');
+    }, []);
 
     const handleCommitRename = useCallback(() => {
       if (!renamingSheetId) return;
@@ -3269,26 +3618,32 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               <ToolButton
                 label="Cell borders"
                 onPress={() =>
-                  applyFormatToSelection((f) => ({
-                    ...f,
-                    border:
-                      f.border === 'box'
-                        ? 'bottom'
-                        : f.border === 'bottom'
-                          ? 'none'
-                          : 'box',
-                  }))
+                  setActivePopover(activePopover === 'borders' ? 'none' : 'borders')
                 }
                 onShowTooltip={handleShowTooltip}
                 style={[
                   styles.toolBtn,
                   {
                     backgroundColor:
-                      activeFormat.border && activeFormat.border !== 'none'
+                      activePopover === 'borders' ||
+                      Boolean(
+                        activeFormat.borderTop ||
+                          activeFormat.borderBottom ||
+                          activeFormat.borderLeft ||
+                          activeFormat.borderRight ||
+                          (activeFormat.border && activeFormat.border !== 'none')
+                      )
                         ? palette.toolbarActiveBg
                         : palette.toolbarBtnBg,
                     borderColor:
-                      activeFormat.border && activeFormat.border !== 'none'
+                      activePopover === 'borders' ||
+                      Boolean(
+                        activeFormat.borderTop ||
+                          activeFormat.borderBottom ||
+                          activeFormat.borderLeft ||
+                          activeFormat.borderRight ||
+                          (activeFormat.border && activeFormat.border !== 'none')
+                      )
                         ? resolvedAccent
                         : palette.toolbarBorder,
                   },
@@ -3299,7 +3654,14 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                     styles.toolSymbol,
                     {
                       color:
-                        activeFormat.border && activeFormat.border !== 'none'
+                        activePopover === 'borders' ||
+                        Boolean(
+                          activeFormat.borderTop ||
+                            activeFormat.borderBottom ||
+                            activeFormat.borderLeft ||
+                            activeFormat.borderRight ||
+                            (activeFormat.border && activeFormat.border !== 'none')
+                        )
                           ? palette.toolbarActiveText
                           : palette.toolbarIcon,
                     },
@@ -3631,6 +3993,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                   backgroundColor: palette.headerBg,
                   borderColor: palette.gridBorder,
                 },
+                Platform.OS === 'web' && ({ outlineStyle: 'none', outlineWidth: 0 } as any),
               ]}
             >
               <Text style={[styles.cornerLabel, { color: palette.mutedText }]}>#</Text>
@@ -3654,6 +4017,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                     rowNum >= selectionBounds.minRow &&
                     rowNum <= selectionBounds.maxRow
                   }
+                  isPrimaryRow={selectedParsed?.row === rowNum}
                   isDropRowTarget={dropRowTarget === rowNum}
                   palette={palette}
                   onPressRow={handlePressRowHeader}
@@ -3706,8 +4070,11 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                         colIdx <= selectionBounds.maxCol
                       }
                       isPrimaryCol={selectedParsed?.colIndex === colIdx}
+                      isDropColTarget={dropColTarget === colIdx}
                       palette={palette}
                       onPressCol={handlePressColHeader}
+                      onColMouseDown={handleColMouseDown}
+                      onColMouseEnter={handleColMouseEnter}
                       onOpenColMenu={handleOpenColMenu}
                     />
                   );
@@ -3758,169 +4125,394 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           </ScrollView>
         </View>
 
-        {/* 4. Bottom Sheet Tabs Bar + Vicharhub Row/Col Adder */}
+        {/* 4. Responsive Bottom Sheet Tabs Bar + Quick Row/Column Controls */}
         {showSheetTabs && (
           <View
             style={[
-              styles.sheetBar,
+              isCompact ? styles.sheetBarCompactWrap : styles.sheetBar,
               {
                 backgroundColor: palette.sheetBarBg,
                 borderTopColor: palette.border,
               },
             ]}
           >
-            {/* Left: Sheet Tabs + Add Sheet + All Sheets */}
-            <View style={styles.sheetBarLeft}>
-              <TouchableOpacity
-                onPress={() => handleAddSheet()}
-                style={[
-                  styles.sheetIconBtn,
-                  { backgroundColor: palette.toolbarBtnBg, borderColor: palette.toolbarBorder },
-                ]}
-                accessibilityLabel="Add sheet"
-              >
-                <Text style={[styles.sheetIconText, { color: palette.sheetTabActiveText }]}>+</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                onPress={() =>
-                  setActivePopover(activePopover === 'sheetList' ? 'none' : 'sheetList')
-                }
-                style={[
-                  styles.sheetIconBtn,
-                  { backgroundColor: palette.toolbarBtnBg, borderColor: palette.toolbarBorder },
-                ]}
-                accessibilityLabel="All sheets"
-              >
-                <Text style={[styles.sheetIconText, { color: palette.sheetTabActiveText }]}>≡</Text>
-              </TouchableOpacity>
-
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.sheetTabsScroll}
-              >
-                {sheets.map((sheet) => {
-                  const isActive = sheet.id === activeSheet.id;
-                  return (
-                    <TouchableOpacity
-                      key={sheet.id}
-                      onPress={() => handleSwitchSheet(sheet.id)}
-                      onLongPress={() => {
-                        setMenuSheetId(sheet.id);
-                        setActivePopover('sheetMenu');
-                      }}
-                      activeOpacity={0.75}
+            {isCompact ? (
+              <>
+                {/* Mobile Tier 1: Dimensions / Selection Stats + Quick + Rows / + Col */}
+                <View
+                  style={[
+                    styles.sheetCompactTopRow,
+                    { borderBottomColor: palette.border },
+                  ]}
+                >
+                  <View style={styles.sheetCompactStatsRow}>
+                    <Text style={[styles.adderLabel, { color: palette.mutedText }]}>
+                      {currentRows}×{currentCols}
+                    </Text>
+                    {rangeStats && (
+                      <View
+                        style={[
+                          styles.rangeStatsPill,
+                          { backgroundColor: palette.toolbarActiveBg },
+                        ]}
+                      >
+                        <Text
+                          numberOfLines={1}
+                          style={[styles.rangeStatsText, { color: palette.toolbarActiveText }]}
+                        >
+                          Sum: {rangeStats.sum} · Avg: {rangeStats.avg}
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+                  <View style={styles.rowColAdder}>
+                    <TextInput
+                      value={rowsToAddText}
+                      onChangeText={(t) => setRowsToAddText(t.replace(/[^0-9]/g, ''))}
+                      keyboardType="number-pad"
                       style={[
-                        styles.sheetTab,
+                        styles.adderInput,
                         {
-                          backgroundColor: isActive
-                            ? palette.sheetTabActiveBg
-                            : palette.sheetTabInactiveBg,
-                          borderColor: isActive ? palette.border : 'transparent',
+                          color: palette.cellText,
+                          backgroundColor: palette.inputBg,
+                          borderColor: palette.toolbarDivider,
+                        },
+                      ]}
+                    />
+                    <TouchableOpacity
+                      onPress={() => handleAddRows(parseInt(rowsToAddText, 10) || 10)}
+                      style={[
+                        styles.adderBtnCompact,
+                        {
+                          backgroundColor: palette.toolbarBtnBg,
+                          borderColor: palette.toolbarBorder,
                         },
                       ]}
                     >
-                      <Text
-                        style={[
-                          styles.sheetTabDot,
-                          { color: isActive ? palette.emeraldAccent : palette.mutedText },
-                        ]}
-                      >
-                        ▦
-                      </Text>
-                      <Text
-                        style={[
-                          styles.sheetTabText,
-                          {
-                            color: isActive ? palette.sheetTabActiveText : palette.sheetTabText,
-                            fontWeight: isActive ? '700' : '500',
-                          },
-                        ]}
-                      >
-                        {sheet.name}
-                      </Text>
-                      {isActive && (
+                      <Text style={[styles.adderBtnText, { color: palette.cellText }]}>+ Rows</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => handleAddColumns(1)}
+                      style={[
+                        styles.adderBtnCompact,
+                        {
+                          backgroundColor: palette.toolbarBtnBg,
+                          borderColor: palette.toolbarBorder,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.adderBtnText, { color: palette.cellText }]}>+ Col</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+
+                {/* Mobile Tier 2: Full-width Touch Sheet Tabs Dock */}
+                <View style={styles.sheetCompactTabRow}>
+                  <TouchableOpacity
+                    onPress={() => handleAddSheet()}
+                    style={[
+                      styles.sheetIconBtnCompact,
+                      {
+                        backgroundColor: palette.toolbarBtnBg,
+                        borderColor: palette.toolbarBorder,
+                      },
+                    ]}
+                    accessibilityLabel="Add sheet"
+                  >
+                    <Text style={[styles.sheetIconText, { color: palette.sheetTabActiveText }]}>
+                      +
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    onPress={() =>
+                      setActivePopover(activePopover === 'sheetList' ? 'none' : 'sheetList')
+                    }
+                    style={[
+                      styles.sheetIconBtnCompact,
+                      {
+                        backgroundColor: palette.toolbarBtnBg,
+                        borderColor: palette.toolbarBorder,
+                      },
+                    ]}
+                    accessibilityLabel="All sheets"
+                  >
+                    <Text style={[styles.sheetIconText, { color: palette.sheetTabActiveText }]}>
+                      ≡
+                    </Text>
+                  </TouchableOpacity>
+
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.sheetTabsScroll}
+                  >
+                    {sheets.map((sheet) => {
+                      const isActive = sheet.id === activeSheet.id;
+                      const tabDotColor =
+                        sheet.tabColor || (isActive ? palette.emeraldAccent : palette.mutedText);
+                      return (
                         <TouchableOpacity
-                          onPress={() => {
+                          key={sheet.id}
+                          onPress={() => handleSwitchSheet(sheet.id)}
+                          onLongPress={() => {
                             setMenuSheetId(sheet.id);
-                            setActivePopover(
-                              activePopover === 'sheetMenu' ? 'none' : 'sheetMenu'
-                            );
+                            setSheetMenuAnchor(null);
+                            setShowSheetColorPicker(false);
+                            setActivePopover('sheetMenu');
                           }}
-                          hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                          activeOpacity={0.75}
+                          style={[
+                            styles.sheetTabCompact,
+                            {
+                              backgroundColor: isActive
+                                ? palette.sheetTabActiveBg
+                                : palette.sheetTabInactiveBg,
+                              borderColor: isActive ? palette.border : 'transparent',
+                            },
+                            sheet.tabColor && {
+                              borderBottomColor: sheet.tabColor,
+                              borderBottomWidth: 3,
+                            },
+                          ]}
                         >
+                          <Text style={[styles.sheetTabDot, { color: tabDotColor }]}>▦</Text>
                           <Text
                             style={[
-                              styles.sheetTabCaret,
-                              { color: palette.sheetTabActiveText },
+                              styles.sheetTabText,
+                              {
+                                color: isActive ? palette.sheetTabActiveText : palette.sheetTabText,
+                                fontWeight: isActive ? '700' : '500',
+                              },
                             ]}
                           >
-                            ▾
+                            {sheet.name}
                           </Text>
+                          {isActive && (
+                            <TouchableOpacity
+                              onPress={() => {
+                                setMenuSheetId(sheet.id);
+                                setSheetMenuAnchor(null);
+                                setShowSheetColorPicker(false);
+                                setActivePopover(
+                                  activePopover === 'sheetMenu' ? 'none' : 'sheetMenu'
+                                );
+                              }}
+                              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                            >
+                              <Text
+                                style={[
+                                  styles.sheetTabCaret,
+                                  { color: palette.sheetTabActiveText },
+                                ]}
+                              >
+                                ▾
+                              </Text>
+                            </TouchableOpacity>
+                          )}
                         </TouchableOpacity>
-                      )}
-                    </TouchableOpacity>
-                  );
-                })}
-              </ScrollView>
-            </View>
-
-            {/* Right: Stats + Vicharhub Quick Row/Column Adder */}
-            <View style={styles.sheetBarRight}>
-              {rangeStats && (
-                <View
-                  style={[
-                    styles.rangeStatsPill,
-                    { backgroundColor: palette.toolbarActiveBg },
-                  ]}
-                >
-                  <Text
-                    style={[styles.rangeStatsText, { color: palette.toolbarActiveText }]}
-                  >
-                    Sum: {rangeStats.sum} · Avg: {rangeStats.avg}
-                  </Text>
+                      );
+                    })}
+                  </ScrollView>
                 </View>
-              )}
+              </>
+            ) : (
+              <>
+                {/* Desktop / Wide Web Single-Row Sheet Tabs + Quick Adder */}
+                <View style={styles.sheetBarLeft}>
+                  <TouchableOpacity
+                    onPress={() => handleAddSheet()}
+                    style={[
+                      styles.sheetIconBtn,
+                      {
+                        backgroundColor: palette.toolbarBtnBg,
+                        borderColor: palette.toolbarBorder,
+                      },
+                    ]}
+                    accessibilityLabel="Add sheet"
+                  >
+                    <Text style={[styles.sheetIconText, { color: palette.sheetTabActiveText }]}>
+                      +
+                    </Text>
+                  </TouchableOpacity>
 
-              <View style={styles.rowColAdder}>
-                <Text style={[styles.adderLabel, { color: palette.mutedText }]}>
-                  {currentRows}×{currentCols}
-                </Text>
-                <TextInput
-                  value={rowsToAddText}
-                  onChangeText={(t) => setRowsToAddText(t.replace(/[^0-9]/g, ''))}
-                  keyboardType="number-pad"
-                  style={[
-                    styles.adderInput,
-                    {
-                      color: palette.cellText,
-                      backgroundColor: palette.inputBg,
-                      borderColor: palette.toolbarDivider,
-                    },
-                    Platform.OS === 'web' && ({ outlineStyle: 'none' } as any),
-                  ]}
-                />
-                <TouchableOpacity
-                  onPress={() => handleAddRows(parseInt(rowsToAddText, 10) || 10)}
-                  style={[
-                    styles.adderBtn,
-                    { backgroundColor: palette.toolbarBtnBg, borderColor: palette.toolbarBorder },
-                  ]}
-                >
-                  <Text style={[styles.adderBtnText, { color: palette.cellText }]}>+ Rows</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => handleAddColumns(1)}
-                  style={[
-                    styles.adderBtn,
-                    { backgroundColor: palette.toolbarBtnBg, borderColor: palette.toolbarBorder },
-                  ]}
-                >
-                  <Text style={[styles.adderBtnText, { color: palette.cellText }]}>+ Col</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
+                  <TouchableOpacity
+                    onPress={() =>
+                      setActivePopover(activePopover === 'sheetList' ? 'none' : 'sheetList')
+                    }
+                    style={[
+                      styles.sheetIconBtn,
+                      {
+                        backgroundColor: palette.toolbarBtnBg,
+                        borderColor: palette.toolbarBorder,
+                      },
+                    ]}
+                    accessibilityLabel="All sheets"
+                  >
+                    <Text style={[styles.sheetIconText, { color: palette.sheetTabActiveText }]}>
+                      ≡
+                    </Text>
+                  </TouchableOpacity>
+
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.sheetTabsScroll}
+                  >
+                    {sheets.map((sheet) => {
+                      const isActive = sheet.id === activeSheet.id;
+                      const tabDotColor =
+                        sheet.tabColor || (isActive ? palette.emeraldAccent : palette.mutedText);
+                      const webTabProps: any =
+                        Platform.OS === 'web'
+                          ? {
+                              onContextMenu: (e: any) => {
+                                e?.preventDefault?.();
+                                e?.stopPropagation?.();
+                                const rect = e?.currentTarget?.getBoundingClientRect?.();
+                                setSheetMenuAnchor(
+                                  rect ? { x: rect.left, y: rect.top } : { x: e?.clientX ?? 120, y: e?.clientY ?? 640 }
+                                );
+                                setMenuSheetId(sheet.id);
+                                setShowSheetColorPicker(false);
+                                setActivePopover('sheetMenu');
+                              },
+                            }
+                          : {};
+                      return (
+                        <TouchableOpacity
+                          key={sheet.id}
+                          onPress={() => handleSwitchSheet(sheet.id)}
+                          onLongPress={() => {
+                            setMenuSheetId(sheet.id);
+                            setSheetMenuAnchor(null);
+                            setShowSheetColorPicker(false);
+                            setActivePopover('sheetMenu');
+                          }}
+                          activeOpacity={0.75}
+                          style={[
+                            styles.sheetTab,
+                            {
+                              backgroundColor: isActive
+                                ? palette.sheetTabActiveBg
+                                : palette.sheetTabInactiveBg,
+                              borderColor: isActive ? palette.border : 'transparent',
+                            },
+                            sheet.tabColor && {
+                              borderBottomColor: sheet.tabColor,
+                              borderBottomWidth: 3,
+                            },
+                          ]}
+                          {...webTabProps}
+                        >
+                          <Text style={[styles.sheetTabDot, { color: tabDotColor }]}>▦</Text>
+                          <Text
+                            style={[
+                              styles.sheetTabText,
+                              {
+                                color: isActive ? palette.sheetTabActiveText : palette.sheetTabText,
+                                fontWeight: isActive ? '700' : '500',
+                              },
+                            ]}
+                          >
+                            {sheet.name}
+                          </Text>
+                          {isActive && (
+                            <TouchableOpacity
+                              onPress={(e: any) => {
+                                e?.stopPropagation?.();
+                                if (Platform.OS === 'web' && e?.currentTarget?.getBoundingClientRect) {
+                                  const rect = e.currentTarget.getBoundingClientRect();
+                                  setSheetMenuAnchor({ x: Math.max(12, rect.left - 70), y: rect.top - 4 });
+                                } else {
+                                  setSheetMenuAnchor(null);
+                                }
+                                setMenuSheetId(sheet.id);
+                                setShowSheetColorPicker(false);
+                                setActivePopover(
+                                  activePopover === 'sheetMenu' ? 'none' : 'sheetMenu'
+                                );
+                              }}
+                              hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                            >
+                              <Text
+                                style={[
+                                  styles.sheetTabCaret,
+                                  { color: palette.sheetTabActiveText },
+                                ]}
+                              >
+                                ▾
+                              </Text>
+                            </TouchableOpacity>
+                          )}
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </ScrollView>
+                </View>
+
+                <View style={styles.sheetBarRight}>
+                  {rangeStats && (
+                    <View
+                      style={[
+                        styles.rangeStatsPill,
+                        { backgroundColor: palette.toolbarActiveBg },
+                      ]}
+                    >
+                      <Text
+                        style={[styles.rangeStatsText, { color: palette.toolbarActiveText }]}
+                      >
+                        Sum: {rangeStats.sum} · Avg: {rangeStats.avg}
+                      </Text>
+                    </View>
+                  )}
+
+                  <View style={styles.rowColAdder}>
+                    <Text style={[styles.adderLabel, { color: palette.mutedText }]}>
+                      {currentRows}×{currentCols}
+                    </Text>
+                    <TextInput
+                      value={rowsToAddText}
+                      onChangeText={(t) => setRowsToAddText(t.replace(/[^0-9]/g, ''))}
+                      keyboardType="number-pad"
+                      style={[
+                        styles.adderInput,
+                        {
+                          color: palette.cellText,
+                          backgroundColor: palette.inputBg,
+                          borderColor: palette.toolbarDivider,
+                        },
+                        Platform.OS === 'web' && ({ outlineStyle: 'none' } as any),
+                      ]}
+                    />
+                    <TouchableOpacity
+                      onPress={() => handleAddRows(parseInt(rowsToAddText, 10) || 10)}
+                      style={[
+                        styles.adderBtn,
+                        {
+                          backgroundColor: palette.toolbarBtnBg,
+                          borderColor: palette.toolbarBorder,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.adderBtnText, { color: palette.cellText }]}>+ Rows</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => handleAddColumns(1)}
+                      style={[
+                        styles.adderBtn,
+                        {
+                          backgroundColor: palette.toolbarBtnBg,
+                          borderColor: palette.toolbarBorder,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.adderBtnText, { color: palette.cellText }]}>+ Col</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              </>
+            )}
           </View>
         )}
 
@@ -3930,12 +4522,214 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             transparent
             animationType="fade"
             visible={true}
-            onRequestClose={() => setActivePopover('none')}
+            onRequestClose={() => {
+              setShowSheetColorPicker(false);
+              setActivePopover('none');
+            }}
           >
             <Pressable
-              style={styles.modalBackdrop}
-              onPress={() => setActivePopover('none')}
+              style={[
+                activePopover === 'sheetMenu' && Platform.OS === 'web' && sheetMenuAnchor
+                  ? styles.contextBackdrop
+                  : styles.modalBackdrop,
+                activePopover === 'sheetMenu' &&
+                  (Platform.OS !== 'web' || !sheetMenuAnchor) && {
+                    justifyContent: 'flex-end',
+                    paddingBottom: isCompact ? 86 : 56,
+                  },
+              ]}
+              onPress={() => {
+                setShowSheetColorPicker(false);
+                setActivePopover('none');
+              }}
             >
+              {activePopover === 'sheetMenu' && menuSheetId ? (
+                (() => {
+                  const targetSheet = sheets.find((s) => s.id === menuSheetId);
+                  const targetIdx = sheets.findIndex((s) => s.id === menuSheetId);
+                  const canDelete = sheets.length > 1;
+                  const canMoveLeft = targetIdx > 0;
+                  const canMoveRight = targetIdx !== -1 && targetIdx < sheets.length - 1;
+                  const winW =
+                    Platform.OS === 'web'
+                      ? (globalThis as any).window?.innerWidth || 1000
+                      : windowWidth;
+                  const winH =
+                    Platform.OS === 'web' ? (globalThis as any).window?.innerHeight || 720 : 700;
+                  const anchoredStyle: any =
+                    Platform.OS === 'web' && sheetMenuAnchor
+                      ? {
+                          position: 'fixed',
+                          left: Math.max(8, Math.min(winW - 224, sheetMenuAnchor.x)),
+                          bottom: Math.max(48, winH - sheetMenuAnchor.y + 4),
+                        }
+                      : null;
+
+                  return (
+                    <Pressable
+                      onPress={(e) => e.stopPropagation()}
+                      style={[
+                        styles.sheetMenuCard,
+                        {
+                          backgroundColor: palette.popoverBg,
+                          borderColor: palette.border,
+                        },
+                        anchoredStyle,
+                        Platform.OS === 'web' && ({ outlineStyle: 'none', outlineWidth: 0 } as any),
+                      ]}
+                    >
+                      <TouchableOpacity
+                        disabled={!canDelete}
+                        onPress={() => canDelete && handleDeleteSheet(menuSheetId)}
+                        style={[styles.sheetMenuItem, !canDelete && styles.toolDisabled]}
+                      >
+                        <Text
+                          style={[
+                            styles.sheetMenuText,
+                            { color: canDelete ? '#ef4444' : palette.mutedText },
+                          ]}
+                        >
+                          Delete
+                        </Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        onPress={() => handleDuplicateSheet(menuSheetId)}
+                        style={styles.sheetMenuItem}
+                      >
+                        <Text style={[styles.sheetMenuText, { color: palette.cellText }]}>
+                          Duplicate
+                        </Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        onPress={() => {
+                          setActivePopover('none');
+                          if (targetSheet) {
+                            setRenameText(targetSheet.name);
+                            setRenamingSheetId(targetSheet.id);
+                          }
+                        }}
+                        style={styles.sheetMenuItem}
+                      >
+                        <Text style={[styles.sheetMenuText, { color: palette.cellText }]}>
+                          Rename
+                        </Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        onPress={() => {
+                          setActivePopover('none');
+                          setSheets((prev) =>
+                            prev.map((s) =>
+                              s.id === menuSheetId ? { ...s, data: {}, formats: {} } : s
+                            )
+                          );
+                        }}
+                        style={styles.sheetMenuItem}
+                      >
+                        <Text style={[styles.sheetMenuText, { color: palette.cellText }]}>
+                          Clear sheet
+                        </Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        onPress={() => setShowSheetColorPicker((v) => !v)}
+                        style={styles.sheetMenuItem}
+                      >
+                        <View style={styles.sheetMenuRowSpread}>
+                          <View style={styles.sheetMenuColorLabel}>
+                            <Text style={[styles.sheetMenuText, { color: palette.cellText }]}>
+                              Change color
+                            </Text>
+                            {targetSheet?.tabColor ? (
+                              <View
+                                style={[
+                                  styles.sheetColorPreviewDot,
+                                  { backgroundColor: targetSheet.tabColor },
+                                ]}
+                              />
+                            ) : null}
+                          </View>
+                          <Text style={{ color: palette.mutedText, fontSize: 12 }}>
+                            {showSheetColorPicker ? '▾' : '▸'}
+                          </Text>
+                        </View>
+                      </TouchableOpacity>
+
+                      {showSheetColorPicker && (
+                        <View
+                          style={[
+                            styles.sheetColorSubGrid,
+                            { borderTopColor: palette.border, borderBottomColor: palette.border },
+                          ]}
+                        >
+                          {SHEET_TAB_COLORS.map((hex) => (
+                            <TouchableOpacity
+                              key={hex}
+                              onPress={() => handleSetSheetColor(menuSheetId, hex)}
+                              style={[
+                                styles.colorSwatch,
+                                {
+                                  backgroundColor: hex,
+                                  borderColor:
+                                    targetSheet?.tabColor === hex
+                                      ? palette.cellText
+                                      : palette.border,
+                                  borderWidth: targetSheet?.tabColor === hex ? 2 : 0.5,
+                                },
+                              ]}
+                            />
+                          ))}
+                          <TouchableOpacity
+                            onPress={() => handleSetSheetColor(menuSheetId, undefined)}
+                            style={[
+                              styles.sheetColorResetBtn,
+                              { borderColor: palette.border, backgroundColor: palette.toolbarBtnBg },
+                            ]}
+                          >
+                            <Text style={{ color: palette.mutedText, fontSize: 11, fontWeight: '600' }}>
+                              Reset
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                      )}
+
+                      <View style={[styles.contextDivider, { backgroundColor: palette.border }]} />
+
+                      <TouchableOpacity
+                        disabled={!canMoveRight}
+                        onPress={() => canMoveRight && handleMoveSheet(menuSheetId, 1)}
+                        style={[styles.sheetMenuItem, !canMoveRight && styles.toolDisabled]}
+                      >
+                        <Text
+                          style={[
+                            styles.sheetMenuText,
+                            { color: canMoveRight ? palette.cellText : palette.mutedText },
+                          ]}
+                        >
+                          Move right
+                        </Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        disabled={!canMoveLeft}
+                        onPress={() => canMoveLeft && handleMoveSheet(menuSheetId, -1)}
+                        style={[styles.sheetMenuItem, !canMoveLeft && styles.toolDisabled]}
+                      >
+                        <Text
+                          style={[
+                            styles.sheetMenuText,
+                            { color: canMoveLeft ? palette.cellText : palette.mutedText },
+                          ]}
+                        >
+                          Move left
+                        </Text>
+                      </TouchableOpacity>
+                    </Pressable>
+                  );
+                })()
+              ) : (
               <Pressable
                 style={[
                   styles.popoverCard,
@@ -3943,6 +4737,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                     backgroundColor: palette.popoverBg,
                     borderColor: palette.border,
                   },
+                  Platform.OS === 'web' && ({ outlineStyle: 'none', outlineWidth: 0 } as any),
                 ]}
                 onPress={(e) => e.stopPropagation()}
               >
@@ -4056,59 +4851,106 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                   </View>
                 )}
 
-                {activePopover === 'sheetMenu' && menuSheetId && (
-                  <View style={{ width: 200 }}>
-                    <Text style={[styles.popoverTitle, { color: palette.cellText }]}>
-                      {sheets.find((s) => s.id === menuSheetId)?.name || 'Sheet'}
-                    </Text>
-                    <TouchableOpacity
-                      onPress={() => {
-                        const target = sheets.find((s) => s.id === menuSheetId);
-                        setActivePopover('none');
-                        if (target) {
-                          setRenameText(target.name);
-                          setRenamingSheetId(target.id);
-                        }
-                      }}
-                      style={styles.popoverRow}
-                    >
-                      <Text style={[styles.popoverRowText, { color: palette.cellText }]}>
-                        Rename
+                {activePopover === 'borders' && (
+                  <View style={{ width: 276 }}>
+                    <View style={styles.popoverHeaderRow}>
+                      <Text style={[styles.popoverTitle, { color: palette.cellText, marginBottom: 0 }]}>
+                        Cell Borders
                       </Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      onPress={() => handleDuplicateSheet(menuSheetId)}
-                      style={styles.popoverRow}
-                    >
-                      <Text style={[styles.popoverRowText, { color: palette.cellText }]}>
-                        Duplicate
-                      </Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      onPress={() => {
-                        setActivePopover('none');
-                        setSheets((prev) =>
-                          prev.map((s) =>
-                            s.id === menuSheetId ? { ...s, data: {}, formats: {} } : s
-                          )
-                        );
-                      }}
-                      style={styles.popoverRow}
-                    >
-                      <Text style={[styles.popoverRowText, { color: palette.cellText }]}>
-                        Clear Sheet
-                      </Text>
-                    </TouchableOpacity>
-                    {sheets.length > 1 && (
                       <TouchableOpacity
-                        onPress={() => handleDeleteSheet(menuSheetId)}
-                        style={styles.popoverRow}
+                        onPress={() => {
+                          applyBorderToSelection('none');
+                          setActivePopover('none');
+                        }}
                       >
-                        <Text style={[styles.popoverRowText, { color: '#ef4444' }]}>
-                          Delete
+                        <Text style={{ color: resolvedAccent, fontSize: 12, fontWeight: '600' }}>
+                          Clear
                         </Text>
                       </TouchableOpacity>
-                    )}
+                    </View>
+
+                    <View style={styles.bordersGrid}>
+                      {BORDER_PRESETS.map((preset) => {
+                        const isSelectedPreset = activeFormat.border === preset.type;
+                        return (
+                          <TouchableOpacity
+                            key={preset.type}
+                            onPress={() => {
+                              applyBorderToSelection(preset.type);
+                              setActivePopover('none');
+                            }}
+                            style={[
+                              styles.borderPresetBtn,
+                              {
+                                backgroundColor: isSelectedPreset
+                                  ? palette.toolbarActiveBg
+                                  : palette.toolbarBtnBg,
+                                borderColor: isSelectedPreset
+                                  ? resolvedAccent
+                                  : palette.toolbarBorder,
+                              },
+                            ]}
+                          >
+                            <BorderDiagramIcon
+                              type={preset.type}
+                              color={
+                                isSelectedPreset
+                                  ? palette.toolbarActiveText
+                                  : selectedBorderColor || palette.cellText
+                              }
+                              faintColor={palette.toolbarDivider}
+                            />
+                            <Text
+                              numberOfLines={1}
+                              style={[
+                                styles.borderPresetLabel,
+                                {
+                                  color: isSelectedPreset
+                                    ? palette.toolbarActiveText
+                                    : palette.mutedText,
+                                },
+                              ]}
+                            >
+                              {preset.label}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+
+                    <View style={[styles.contextDivider, { backgroundColor: palette.border, marginVertical: 10 }]} />
+
+                    <View style={styles.popoverHeaderRow}>
+                      <Text style={{ color: palette.mutedText, fontSize: 11.5, fontWeight: '600' }}>
+                        Border color
+                      </Text>
+                      {selectedBorderColor && (
+                        <TouchableOpacity onPress={() => setSelectedBorderColor(null)}>
+                          <Text style={{ color: resolvedAccent, fontSize: 11.5, fontWeight: '600' }}>
+                            Default
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
+                    <View style={styles.paletteGrid}>
+                      {BORDER_SWATCHES.map((hex) => {
+                        const activeSwatch = (selectedBorderColor || palette.cellText) === hex;
+                        return (
+                          <TouchableOpacity
+                            key={hex}
+                            onPress={() => setSelectedBorderColor(hex)}
+                            style={[
+                              styles.colorSwatch,
+                              {
+                                backgroundColor: hex,
+                                borderColor: activeSwatch ? resolvedAccent : palette.border,
+                                borderWidth: activeSwatch ? 2 : 0.5,
+                              },
+                            ]}
+                          />
+                        );
+                      })}
+                    </View>
                   </View>
                 )}
 
@@ -4167,6 +5009,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                   </View>
                 )}
               </Pressable>
+              )}
             </Pressable>
           </Modal>
         )}
@@ -4863,16 +5706,32 @@ const styles = StyleSheet.create({
   },
   rowHeaderCell: {
     borderRightWidth: 1,
-    borderBottomWidth: 0.5,
+    borderBottomWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    position: 'relative',
     ...(Platform.OS === 'web' && ({ userSelect: 'none' } as any)),
+  },
+  rowCaretBtn: {
+    position: 'absolute',
+    right: 2,
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  rowCaretGlyph: {
+    fontSize: 8.5,
+    fontWeight: '700',
+    lineHeight: 10,
   },
   horizontalScroll: {
     flex: 1,
   },
   colHeaderCell: {
-    borderRightWidth: 0.5,
+    borderRightWidth: 1,
     borderBottomWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
@@ -4908,8 +5767,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
   },
   cell: {
-    borderRightWidth: 0.5,
-    borderBottomWidth: 0.5,
+    borderRightWidth: 1,
+    borderBottomWidth: 1,
     justifyContent: 'center',
     paddingHorizontal: 7,
     position: 'relative',
@@ -4941,6 +5800,58 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 10,
     gap: 8,
+  },
+  sheetBarCompactWrap: {
+    borderTopWidth: 1,
+  },
+  sheetCompactTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderBottomWidth: 1,
+    gap: 8,
+  },
+  sheetCompactStatsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flex: 1,
+    minWidth: 0,
+  },
+  sheetCompactTabRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingTop: 7,
+    paddingBottom: Platform.OS === 'ios' ? 10 : 16,
+  },
+  sheetIconBtnCompact: {
+    width: 36,
+    height: 36,
+    borderRadius: 8,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sheetTabCompact: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  adderBtnCompact: {
+    height: 30,
+    paddingHorizontal: 11,
+    borderRadius: 7,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   sheetBarLeft: {
     flex: 1,
@@ -5066,6 +5977,151 @@ const styles = StyleSheet.create({
   popoverRowText: {
     fontSize: 13,
     fontWeight: '500',
+  },
+  bordersGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  borderPresetBtn: {
+    width: 45,
+    height: 44,
+    borderRadius: 7,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+  },
+  borderPresetLabel: {
+    fontSize: 9.5,
+    fontWeight: '600',
+  },
+  borderDiagWrap: {
+    width: 18,
+    height: 18,
+    position: 'relative',
+  },
+  borderDiagBase: {
+    position: 'absolute',
+    inset: 0,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+  },
+  borderDiagGuideH: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 8,
+    height: 1,
+    opacity: 0.45,
+  },
+  borderDiagGuideV: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    left: 8,
+    width: 1,
+    opacity: 0.45,
+  },
+  borderDiagTop: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 0,
+    height: 2,
+  },
+  borderDiagBottom: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: 2,
+  },
+  borderDiagLeft: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    left: 0,
+    width: 2,
+  },
+  borderDiagRight: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    right: 0,
+    width: 2,
+  },
+  borderDiagInnerH: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 8,
+    height: 2,
+  },
+  borderDiagInnerV: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    left: 8,
+    width: 2,
+  },
+  borderDiagSlash: {
+    position: 'absolute',
+    left: -1,
+    right: -1,
+    top: 8,
+    height: 2,
+    transform: [{ rotate: '-45deg' }],
+  },
+  sheetMenuCard: {
+    width: 212,
+    borderRadius: 8,
+    borderWidth: 1,
+    paddingVertical: 6,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.18,
+    shadowRadius: 14,
+    elevation: 12,
+  },
+  sheetMenuItem: {
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+  },
+  sheetMenuRowSpread: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  sheetMenuColorLabel: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  sheetColorPreviewDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+  },
+  sheetMenuText: {
+    fontSize: 13.5,
+    fontWeight: '500',
+  },
+  sheetColorSubGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderTopWidth: 1,
+    borderBottomWidth: 1,
+    alignItems: 'center',
+  },
+  sheetColorResetBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 5,
+    borderWidth: 1,
   },
   paletteGrid: {
     flexDirection: 'row',

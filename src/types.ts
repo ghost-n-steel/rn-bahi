@@ -4,7 +4,17 @@ export type CellGrid = Record<string, string>;
 export type ThemeMode = 'light' | 'dark';
 export type TextAlign = 'left' | 'center' | 'right';
 export type NumberFormatType = 'general' | 'currency' | 'percent' | 'number';
-export type CellBorderType = 'none' | 'all' | 'bottom' | 'box';
+export type CellBorderType =
+  | 'none'
+  | 'all'
+  | 'box'
+  | 'inner'
+  | 'horizontal'
+  | 'vertical'
+  | 'left'
+  | 'top'
+  | 'right'
+  | 'bottom';
 
 export interface CellFormat {
   bold?: boolean;
@@ -17,6 +27,11 @@ export interface CellFormat {
   numberFormat?: NumberFormatType;
   decimals?: number;
   border?: CellBorderType;
+  borderColor?: string;
+  borderTop?: boolean;
+  borderBottom?: boolean;
+  borderLeft?: boolean;
+  borderRight?: boolean;
 }
 
 export type CellFormatMap = Record<string, CellFormat>;
@@ -28,6 +43,7 @@ export interface SheetData {
   formats: CellFormatMap;
   rowCount?: number;
   colCount?: number;
+  tabColor?: string;
   selectedCell?: string;
   selectionEnd?: string;
 }
