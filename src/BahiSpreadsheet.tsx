@@ -172,7 +172,7 @@ interface TooltipState {
 interface ToolButtonProps {
   label: string;
   shortcut?: string;
-  onPress: () => void;
+  onPress: (e?: any) => void;
   disabled?: boolean;
   style?: any;
   accessibilityLabel?: string;
@@ -205,9 +205,9 @@ const ToolButton = memo(
 
     return (
       <TouchableOpacity
-        onPress={() => {
+        onPress={(e: any) => {
           onShowTooltip?.(null);
-          onPress();
+          onPress(e);
         }}
         disabled={disabled}
         style={style}
@@ -668,6 +668,7 @@ interface GridCellProps {
   onPressCell: (cellId: string, shiftKey: boolean) => void;
   onCellMouseDown: (cellId: string, shiftKey: boolean, startMove: boolean) => void;
   onCellMouseEnter: (cellId: string) => void;
+  onCellTouchHoldStart: (cellId: string) => void;
   onOpenCellContextMenu: (cellId: string, clientX: number, clientY: number) => void;
   onChangeInline: (text: string) => void;
   onInlineKeyAction: (key: string, shiftKey: boolean) => void;
@@ -695,6 +696,7 @@ const GridCell = memo(
     onPressCell,
     onCellMouseDown,
     onCellMouseEnter,
+    onCellTouchHoldStart,
     onOpenCellContextMenu,
     onChangeInline,
     onInlineKeyAction,
@@ -793,12 +795,13 @@ const GridCell = memo(
 
     return (
       <Pressable
+        delayLongPress={300}
         onPress={(e: any) => {
           onPressCell(cellId, Boolean(e?.nativeEvent?.shiftKey));
         }}
         onLongPress={() => {
-          if (Platform.OS !== 'web' && !isEditing) {
-            onOpenCellContextMenu(cellId, 0, 0);
+          if (!isEditing) {
+            onCellTouchHoldStart(cellId);
           }
         }}
         style={[
@@ -965,6 +968,7 @@ interface GridRowProps {
   onPressCell: (cellId: string, shiftKey: boolean) => void;
   onCellMouseDown: (cellId: string, shiftKey: boolean, startMove: boolean) => void;
   onCellMouseEnter: (cellId: string) => void;
+  onCellTouchHoldStart: (cellId: string) => void;
   onOpenCellContextMenu: (cellId: string, clientX: number, clientY: number) => void;
   onChangeInline: (text: string) => void;
   onInlineKeyAction: (key: string, shiftKey: boolean) => void;
@@ -997,6 +1001,7 @@ const GridRow = memo(
     onPressCell,
     onCellMouseDown,
     onCellMouseEnter,
+    onCellTouchHoldStart,
     onOpenCellContextMenu,
     onChangeInline,
     onInlineKeyAction,
@@ -1052,6 +1057,7 @@ const GridRow = memo(
               onPressCell={onPressCell}
               onCellMouseDown={onCellMouseDown}
               onCellMouseEnter={onCellMouseEnter}
+              onCellTouchHoldStart={onCellTouchHoldStart}
               onOpenCellContextMenu={onOpenCellContextMenu}
               onChangeInline={onChangeInline}
               onInlineKeyAction={onInlineKeyAction}
@@ -1192,8 +1198,14 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     const [dropRowTarget, setDropRowTarget] = useState<number | null>(null);
     const [dropColTarget, setDropColTarget] = useState<number | null>(null);
     const [menuSheetId, setMenuSheetId] = useState<string | null>(null);
-    const [sheetMenuAnchor, setSheetMenuAnchor] = useState<{ x: number; y: number } | null>(null);
+    const [popoverAnchor, setPopoverAnchor] = useState<{
+      x: number;
+      y: number;
+      placement: 'above' | 'below';
+    } | null>(null);
     const [showSheetColorPicker, setShowSheetColorPicker] = useState<boolean>(false);
+    const [menuFocusIdx, setMenuFocusIdx] = useState<number>(0);
+    const [isTouchSelecting, setIsTouchSelecting] = useState<boolean>(false);
     const [renamingSheetId, setRenamingSheetId] = useState<string | null>(null);
     const [renameText, setRenameText] = useState<string>('');
 
@@ -1230,6 +1242,12 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     const lastDragHoverRef = useRef<string | null>(null);
     const suppressNextPressRef = useRef<boolean>(false);
     const rowDragAnchorRef = useRef<number | null>(null);
+    const touchSelectingRef = useRef<boolean>(false);
+    const touchAnchorRef = useRef<string | null>(null);
+    const touchDragMovedRef = useRef<boolean>(false);
+    const gridRightPaneRef = useRef<any>(null);
+    const gridPaneOriginRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+    const handleWebKeyDownRef = useRef<(e: any) => void>(() => {});
     const moveDragRef = useRef<
       | null
       | { kind: 'cell'; grabOffsetCol: number; grabOffsetRow: number; sourceBounds: RangeBounds; destCol: number; destRow: number }
@@ -1237,6 +1255,22 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       | { kind: 'col'; startCol: number; count: number; destCol: number }
     >(null);
     const tooltipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const menuFocusIdxRef = useRef<number>(0);
+    menuFocusIdxRef.current = menuFocusIdx;
+    const menuScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+    const menuScrollOffsetRef = useRef<number>(0);
+    const menuScrollViewportHRef = useRef<number>(260);
+    const menuItemPosRef = useRef<Record<number, { y: number; h: number }>>({});
+    const menuSubGridYRef = useRef<number>(0);
+    const menuControllerRef = useRef<{
+      cols: number;
+      actions: Array<() => void>;
+      close: () => void;
+    } | null>(null);
+
+    if (activePopover === 'none' && !contextMenu) {
+      menuControllerRef.current = null;
+    }
 
     const activeSheet = useMemo(
       () => sheets.find((s) => s.id === activeSheetId) || sheets[0],
@@ -1272,6 +1306,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     const scaledCellWidth = Math.round(cellWidth * zoomScale);
     const scaledCellHeight = Math.round(cellHeight * zoomScale);
     const scaledHeaderWidth = Math.round(headerWidth * zoomScale);
+    const scaledCellWidthRef = useRef<number>(scaledCellWidth);
+    const scaledCellHeightRef = useRef<number>(scaledCellHeight);
+    scaledCellWidthRef.current = scaledCellWidth;
+    scaledCellHeightRef.current = scaledCellHeight;
 
     // Recompute visible col/row windows when viewport, zoom, or row/col counts change
     useEffect(() => {
@@ -1443,6 +1481,12 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     const focusGridContainer = useCallback(() => {
       if (Platform.OS === 'web') {
         requestAnimationFrame(() => {
+          const doc = (globalThis as any).document;
+          const active = doc?.activeElement;
+          const tag = active?.tagName?.toUpperCase?.();
+          if (active && active !== doc.body && tag !== 'INPUT' && tag !== 'TEXTAREA' && !active.isContentEditable) {
+            active.blur?.();
+          }
           containerRef.current?.focus?.();
         });
       }
@@ -1654,6 +1698,164 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       },
       [readOnly, commitPendingEdits, updateActiveSheet, defaultColCount]
     );
+
+    const capturePopoverAnchor = useCallback(
+      (e: any, placement: 'above' | 'below', offsetX = 0) => {
+        if (Platform.OS !== 'web') {
+          setPopoverAnchor(null);
+          return;
+        }
+        const rect = e?.currentTarget?.getBoundingClientRect?.();
+        if (rect) {
+          setPopoverAnchor({
+            x: Math.max(8, rect.left + offsetX),
+            y: placement === 'above' ? rect.top - 4 : rect.bottom + 4,
+            placement,
+          });
+        } else {
+          setPopoverAnchor(null);
+        }
+      },
+      []
+    );
+
+    const scrollMenuHighlightIntoView = useCallback((idx: number) => {
+      const info = menuItemPosRef.current[idx];
+      const scroller = menuScrollRef.current;
+      if (!info || !scroller) return;
+      const viewH = menuScrollViewportHRef.current || 260;
+      const curY = menuScrollOffsetRef.current;
+      if (info.y < curY) {
+        scroller.scrollTo({ y: Math.max(0, info.y - 6), animated: false });
+      } else if (info.y + info.h > curY + viewH) {
+        scroller.scrollTo({ y: Math.max(0, info.y + info.h - viewH + 6), animated: false });
+      }
+    }, []);
+
+    // Reset focus index & scroll tracking when opening a dropdown/menu
+    useEffect(() => {
+      menuScrollOffsetRef.current = 0;
+      menuItemPosRef.current = {};
+      menuSubGridYRef.current = 0;
+      if (contextMenu) {
+        setMenuFocusIdx(0);
+        return;
+      }
+      if (activePopover === 'sheetList') {
+        const idx = sheets.findIndex((s) => s.id === activeSheetId);
+        const startIdx = idx >= 0 ? idx : 0;
+        setMenuFocusIdx(startIdx);
+        requestAnimationFrame(() => scrollMenuHighlightIntoView(startIdx));
+      } else if (activePopover === 'zoom') {
+        const idx = ZOOM_LEVELS.indexOf(zoom as any);
+        setMenuFocusIdx(idx >= 0 ? idx : 2);
+      } else if (activePopover !== 'none') {
+        setMenuFocusIdx(0);
+      }
+    }, [activePopover, contextMenu]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    // Global Web keyboard controller for all open dropdowns & context menus
+    useEffect(() => {
+      if (Platform.OS !== 'web') return;
+      if ((activePopover === 'none' && !contextMenu) || renamingSheetId) return;
+
+      const g = globalThis as any;
+      const onWindowKeyDown = (e: any) => {
+        const ctrl = menuControllerRef.current;
+        if (!ctrl) return;
+
+        const key: string = e.key;
+        const total = ctrl.actions.length;
+        const cols = ctrl.cols || 1;
+
+        if (key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          ctrl.close();
+          return;
+        }
+
+        if (total === 0) {
+          if (key === 'ArrowDown' || key === 'PageDown') {
+            e.preventDefault();
+            menuScrollRef.current?.scrollTo({
+              y: menuScrollOffsetRef.current + (key === 'PageDown' ? 140 : 40),
+              animated: false,
+            });
+          } else if (key === 'ArrowUp' || key === 'PageUp') {
+            e.preventDefault();
+            menuScrollRef.current?.scrollTo({
+              y: Math.max(0, menuScrollOffsetRef.current - (key === 'PageUp' ? 140 : 40)),
+              animated: false,
+            });
+          }
+          return;
+        }
+
+        const cur = Math.max(0, Math.min(total - 1, menuFocusIdxRef.current));
+        let next = cur;
+        let handled = false;
+
+        if (key === 'ArrowDown') {
+          handled = true;
+          if (cols === 1) {
+            next = (cur + 1) % total;
+          } else {
+            next = cur + cols < total ? cur + cols : cur % cols;
+          }
+        } else if (key === 'ArrowUp') {
+          handled = true;
+          if (cols === 1) {
+            next = (cur - 1 + total) % total;
+          } else if (cur - cols >= 0) {
+            next = cur - cols;
+          } else {
+            const colOffset = cur % cols;
+            const lastRowIdx = Math.floor((total - 1) / cols) * cols + colOffset;
+            next = lastRowIdx < total ? lastRowIdx : Math.max(0, lastRowIdx - cols);
+          }
+        } else if (key === 'ArrowRight') {
+          if (cols > 1) {
+            handled = true;
+            next = (cur + 1) % total;
+          }
+        } else if (key === 'ArrowLeft') {
+          if (cols > 1) {
+            handled = true;
+            next = (cur - 1 + total) % total;
+          }
+        } else if (key === 'PageDown') {
+          handled = true;
+          next = Math.min(total - 1, cur + (cols > 1 ? cols * 3 : 6));
+        } else if (key === 'PageUp') {
+          handled = true;
+          next = Math.max(0, cur - (cols > 1 ? cols * 3 : 6));
+        } else if (key === 'Home') {
+          handled = true;
+          next = 0;
+        } else if (key === 'End') {
+          handled = true;
+          next = total - 1;
+        } else if (key === 'Enter' || key === ' ') {
+          e.preventDefault();
+          e.stopPropagation();
+          ctrl.actions[cur]?.();
+          return;
+        }
+
+        if (handled) {
+          e.preventDefault();
+          e.stopPropagation();
+          setMenuFocusIdx(next);
+          scrollMenuHighlightIntoView(next);
+        }
+      };
+
+      g.addEventListener?.('keydown', onWindowKeyDown, true);
+      return () => {
+        g.removeEventListener?.('keydown', onWindowKeyDown, true);
+      };
+    }, [activePopover, contextMenu, renamingSheetId, scrollMenuHighlightIntoView]);
 
     // --- Web-only Hover Tooltip Helper ---
 
@@ -2123,6 +2325,66 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       }));
     }, []);
 
+    const handleCellTouchHoldStart = useCallback((cellId: string) => {
+      if (isDraggingRef.current) return;
+      const st = stateRef.current;
+      if (st.editingCell) return;
+
+      setContextMenu(null);
+      if (st.activePopover !== 'none') setActivePopover('none');
+      if (formulaDraftRef.current !== null && st.selectedCell !== cellId) {
+        st.commitPendingEdits();
+      }
+
+      touchSelectingRef.current = true;
+      touchAnchorRef.current = cellId;
+      touchDragMovedRef.current = false;
+      lastDragHoverRef.current = cellId;
+      setIsTouchSelecting(true);
+      st.selectCellTarget(cellId, false, false);
+
+      if (Platform.OS === 'web') {
+        const rect = gridRightPaneRef.current?.getBoundingClientRect?.();
+        if (rect) {
+          gridPaneOriginRef.current = { x: rect.left, y: rect.top };
+        }
+      } else {
+        gridRightPaneRef.current?.measureInWindow?.((rx: number, ry: number) => {
+          gridPaneOriginRef.current = { x: rx, y: ry };
+        });
+      }
+    }, []);
+
+    const handleGridTouchMove = useCallback((e: any) => {
+      if (!touchSelectingRef.current || !touchAnchorRef.current) return;
+      const touch = e?.nativeEvent?.touches?.[0] || e?.nativeEvent;
+      if (!touch) return;
+      const px = Platform.OS === 'web' ? (touch.clientX ?? touch.pageX) : touch.pageX;
+      const py = Platform.OS === 'web' ? (touch.clientY ?? touch.pageY) : touch.pageY;
+      if (typeof px !== 'number' || typeof py !== 'number') return;
+
+      const origin = gridPaneOriginRef.current;
+      const cellW = scaledCellWidthRef.current || 100;
+      const cellH = scaledCellHeightRef.current || 36;
+      const st = stateRef.current;
+
+      const relX = px - origin.x + scrollXRef.current;
+      const relY = py - (origin.y + cellH) + scrollYRef.current;
+      const colIdx = Math.max(0, Math.min(st.currentCols - 1, Math.floor(relX / cellW)));
+      const rowNum = Math.max(1, Math.min(st.currentRows, Math.floor(relY / cellH) + 1));
+      const hoverCellId = `${colIndexToLetter(colIdx)}${rowNum}`;
+
+      if (hoverCellId === lastDragHoverRef.current) return;
+      lastDragHoverRef.current = hoverCellId;
+      const anchor = touchAnchorRef.current;
+      if (hoverCellId !== anchor) touchDragMovedRef.current = true;
+      st.updateActiveSheet((s) => ({
+        ...s,
+        selectedCell: anchor,
+        selectionEnd: hoverCellId === anchor ? undefined : hoverCellId,
+      }));
+    }, []);
+
     const handleRowMouseDown = useCallback((rowNum: number, startMove: boolean) => {
       const st = stateRef.current;
       setContextMenu(null);
@@ -2175,6 +2437,38 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         if (clamped !== drag.destCol) {
           drag.destCol = clamped;
           setDropColTarget(clamped);
+        }
+      }
+    }, []);
+
+    const handleGridTouchEnd = useCallback(() => {
+      if (!touchSelectingRef.current) return;
+      const moved = touchDragMovedRef.current;
+      const anchor = touchAnchorRef.current;
+
+      touchSelectingRef.current = false;
+      touchAnchorRef.current = null;
+      touchDragMovedRef.current = false;
+      lastDragHoverRef.current = null;
+      setIsTouchSelecting(false);
+
+      suppressNextPressRef.current = true;
+      setTimeout(() => {
+        suppressNextPressRef.current = false;
+      }, 100);
+
+      if (!moved && anchor && Platform.OS !== 'web') {
+        const st = stateRef.current;
+        st.commitPendingEdits();
+        const parsed = parseCellId(anchor);
+        if (parsed) {
+          setContextMenu({
+            kind: 'cell',
+            x: 0,
+            y: 0,
+            targetRow: parsed.row,
+            targetCol: parsed.colIndex,
+          });
         }
       }
     }, []);
@@ -2861,7 +3155,16 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     const handleWebKeyDown = useCallback(
       (e: any) => {
         if (Platform.OS !== 'web') return;
-        if (editingCell || isFormulaBarFocused || isNameBoxFocused || renamingSheetId) return;
+        if (
+          editingCell ||
+          isFormulaBarFocused ||
+          isNameBoxFocused ||
+          renamingSheetId ||
+          activePopover !== 'none' ||
+          contextMenu !== null
+        ) {
+          return;
+        }
 
         const key: string = e.key;
         const ctrl = e.ctrlKey || e.metaKey;
@@ -2980,6 +3283,38 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           selectCellTarget(`${colIndexToLetter(nextCol)}${nextRow}`, key !== 'Tab' && shift, true);
           return;
         }
+        if (key === 'PageDown') {
+          e.preventDefault();
+          const step = Math.max(5, Math.floor(gridSize.height / scaledCellHeight) - 1);
+          nextRow = Math.min(currentRows, anchor.row + step);
+          selectCellTarget(`${colIndexToLetter(nextCol)}${nextRow}`, shift, true);
+          return;
+        }
+        if (key === 'PageUp') {
+          e.preventDefault();
+          const step = Math.max(5, Math.floor(gridSize.height / scaledCellHeight) - 1);
+          nextRow = Math.max(1, anchor.row - step);
+          selectCellTarget(`${colIndexToLetter(nextCol)}${nextRow}`, shift, true);
+          return;
+        }
+        if (key === 'Home') {
+          e.preventDefault();
+          nextCol = 0;
+          if (ctrl) nextRow = 1;
+          selectCellTarget(`${colIndexToLetter(nextCol)}${nextRow}`, shift, true);
+          return;
+        }
+        if (key === 'End') {
+          e.preventDefault();
+          if (ctrl) {
+            nextRow = currentRows;
+            nextCol = currentCols - 1;
+          } else {
+            nextCol = currentCols - 1;
+          }
+          selectCellTarget(`${colIndexToLetter(nextCol)}${nextRow}`, shift, true);
+          return;
+        }
         if (key === 'F2') {
           if (readOnly) return;
           e.preventDefault();
@@ -3012,6 +3347,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         isFormulaBarFocused,
         isNameBoxFocused,
         renamingSheetId,
+        activePopover,
+        contextMenu,
+        gridSize.height,
+        scaledCellHeight,
         handleRedo,
         handleUndo,
         applyFormatToSelection,
@@ -3029,6 +3368,26 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         updateActiveSheet,
       ]
     );
+
+    handleWebKeyDownRef.current = handleWebKeyDown;
+
+    useEffect(() => {
+      if (Platform.OS !== 'web') return;
+      const g = globalThis as any;
+      const onWindowGridKeyDown = (e: any) => {
+        const doc = g.document;
+        const activeEl = doc?.activeElement;
+        const tag = activeEl?.tagName?.toUpperCase?.();
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || activeEl?.isContentEditable) {
+          return;
+        }
+        handleWebKeyDownRef.current(e);
+      };
+      g.addEventListener?.('keydown', onWindowGridKeyDown);
+      return () => {
+        g.removeEventListener?.('keydown', onWindowGridKeyDown);
+      };
+    }, []);
 
     // --- Derived Values & Stats ---
 
@@ -3156,6 +3515,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             onPressCell={handlePressCell}
             onCellMouseDown={handleCellMouseDown}
             onCellMouseEnter={handleCellMouseEnter}
+            onCellTouchHoldStart={handleCellTouchHoldStart}
             onOpenCellContextMenu={handleOpenCellContextMenu}
             onChangeInline={handleChangeInline}
             onInlineKeyAction={handleInlineKeyAction}
@@ -3182,6 +3542,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         handlePressCell,
         handleCellMouseDown,
         handleCellMouseEnter,
+        handleCellTouchHoldStart,
         handleOpenCellContextMenu,
         handleChangeInline,
         handleInlineKeyAction,
@@ -3202,7 +3563,6 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       Platform.OS === 'web'
         ? {
             tabIndex: 0,
-            onKeyDown: handleWebKeyDown,
           }
         : {};
 
@@ -3573,9 +3933,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               {/* Text Color, Fill Color, Borders, Clear Format */}
               <ToolButton
                 label="Text color"
-                onPress={() =>
-                  setActivePopover(activePopover === 'textColor' ? 'none' : 'textColor')
-                }
+                onPress={(e) => {
+                  capturePopoverAnchor(e, 'below');
+                  setActivePopover(activePopover === 'textColor' ? 'none' : 'textColor');
+                }}
                 onShowTooltip={handleShowTooltip}
                 style={[
                   styles.toolBtn,
@@ -3595,9 +3956,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
               <ToolButton
                 label="Fill color"
-                onPress={() =>
-                  setActivePopover(activePopover === 'fillColor' ? 'none' : 'fillColor')
-                }
+                onPress={(e) => {
+                  capturePopoverAnchor(e, 'below');
+                  setActivePopover(activePopover === 'fillColor' ? 'none' : 'fillColor');
+                }}
                 onShowTooltip={handleShowTooltip}
                 style={[
                   styles.toolBtn,
@@ -3617,9 +3979,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
               <ToolButton
                 label="Cell borders"
-                onPress={() =>
-                  setActivePopover(activePopover === 'borders' ? 'none' : 'borders')
-                }
+                onPress={(e) => {
+                  capturePopoverAnchor(e, 'below');
+                  setActivePopover(activePopover === 'borders' ? 'none' : 'borders');
+                }}
                 onShowTooltip={handleShowTooltip}
                 style={[
                   styles.toolBtn,
@@ -3689,7 +4052,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               {/* Zoom */}
               <ToolButton
                 label="Zoom"
-                onPress={() => setActivePopover(activePopover === 'zoom' ? 'none' : 'zoom')}
+                onPress={(e) => {
+                  capturePopoverAnchor(e, 'below');
+                  setActivePopover(activePopover === 'zoom' ? 'none' : 'zoom');
+                }}
                 onShowTooltip={handleShowTooltip}
                 style={[
                   styles.toolWideBtn,
@@ -4031,9 +4397,18 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           </View>
 
           {/* Right Scrollable Matrix: Pinned Column Header + 2D Virtualized FlatList */}
+          <View
+            ref={gridRightPaneRef}
+            collapsable={false}
+            style={styles.horizontalScroll}
+            onTouchMove={handleGridTouchMove}
+            onTouchEnd={handleGridTouchEnd}
+            onTouchCancel={handleGridTouchEnd}
+          >
           <ScrollView
             ref={horizontalScrollRef}
             horizontal
+            scrollEnabled={!isTouchSelecting}
             showsHorizontalScrollIndicator={true}
             bounces={false}
             scrollEventThrottle={16}
@@ -4083,6 +4458,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
               <FlatList
                 ref={flatListRef}
+                scrollEnabled={!isTouchSelecting}
                 data={rowIndices}
                 keyExtractor={(item) => String(item)}
                 renderItem={renderGridRow}
@@ -4123,6 +4499,20 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               />
             </View>
           </ScrollView>
+          </View>
+          {isTouchSelecting && (
+            <View
+              pointerEvents="none"
+              style={[
+                styles.touchSelectingPill,
+                { backgroundColor: palette.toolbarActiveBg, borderColor: resolvedAccent },
+              ]}
+            >
+              <Text style={[styles.touchSelectingPillText, { color: palette.toolbarActiveText }]}>
+                Selecting {formatSelectionLabel(selectedCell, selectionEnd)}
+              </Text>
+            </View>
+          )}
         </View>
 
         {/* 4. Responsive Bottom Sheet Tabs Bar + Quick Row/Column Controls */}
@@ -4225,9 +4615,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                   </TouchableOpacity>
 
                   <TouchableOpacity
-                    onPress={() =>
-                      setActivePopover(activePopover === 'sheetList' ? 'none' : 'sheetList')
-                    }
+                    onPress={() => {
+                      setPopoverAnchor(null);
+                      setActivePopover(activePopover === 'sheetList' ? 'none' : 'sheetList');
+                    }}
                     style={[
                       styles.sheetIconBtnCompact,
                       {
@@ -4257,7 +4648,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                           onPress={() => handleSwitchSheet(sheet.id)}
                           onLongPress={() => {
                             setMenuSheetId(sheet.id);
-                            setSheetMenuAnchor(null);
+                            setPopoverAnchor(null);
                             setShowSheetColorPicker(false);
                             setActivePopover('sheetMenu');
                           }}
@@ -4292,7 +4683,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                             <TouchableOpacity
                               onPress={() => {
                                 setMenuSheetId(sheet.id);
-                                setSheetMenuAnchor(null);
+                                setPopoverAnchor(null);
                                 setShowSheetColorPicker(false);
                                 setActivePopover(
                                   activePopover === 'sheetMenu' ? 'none' : 'sheetMenu'
@@ -4337,9 +4728,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                   </TouchableOpacity>
 
                   <TouchableOpacity
-                    onPress={() =>
-                      setActivePopover(activePopover === 'sheetList' ? 'none' : 'sheetList')
-                    }
+                    onPress={(e: any) => {
+                      capturePopoverAnchor(e, 'above');
+                      setActivePopover(activePopover === 'sheetList' ? 'none' : 'sheetList');
+                    }}
                     style={[
                       styles.sheetIconBtn,
                       {
@@ -4370,8 +4762,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                                 e?.preventDefault?.();
                                 e?.stopPropagation?.();
                                 const rect = e?.currentTarget?.getBoundingClientRect?.();
-                                setSheetMenuAnchor(
-                                  rect ? { x: rect.left, y: rect.top } : { x: e?.clientX ?? 120, y: e?.clientY ?? 640 }
+                                setPopoverAnchor(
+                                  rect
+                                    ? { x: rect.left, y: rect.top - 4, placement: 'above' }
+                                    : { x: e?.clientX ?? 120, y: e?.clientY ?? 640, placement: 'above' }
                                 );
                                 setMenuSheetId(sheet.id);
                                 setShowSheetColorPicker(false);
@@ -4385,7 +4779,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                           onPress={() => handleSwitchSheet(sheet.id)}
                           onLongPress={() => {
                             setMenuSheetId(sheet.id);
-                            setSheetMenuAnchor(null);
+                            setPopoverAnchor(null);
                             setShowSheetColorPicker(false);
                             setActivePopover('sheetMenu');
                           }}
@@ -4421,12 +4815,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                             <TouchableOpacity
                               onPress={(e: any) => {
                                 e?.stopPropagation?.();
-                                if (Platform.OS === 'web' && e?.currentTarget?.getBoundingClientRect) {
-                                  const rect = e.currentTarget.getBoundingClientRect();
-                                  setSheetMenuAnchor({ x: Math.max(12, rect.left - 70), y: rect.top - 4 });
-                                } else {
-                                  setSheetMenuAnchor(null);
-                                }
+                                capturePopoverAnchor(e, 'above', -70);
                                 setMenuSheetId(sheet.id);
                                 setShowSheetColorPicker(false);
                                 setActivePopover(
@@ -4516,503 +4905,1116 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           </View>
         )}
 
-        {/* Popovers / Modals */}
-        {activePopover !== 'none' && (
-          <Modal
-            transparent
-            animationType="fade"
-            visible={true}
-            onRequestClose={() => {
+        {/* Popovers / Anchored Dropdowns (Keyboard-navigable & Scrollable) */}
+        {activePopover !== 'none' &&
+          (() => {
+            const closePopover = () => {
               setShowSheetColorPicker(false);
               setActivePopover('none');
-            }}
-          >
-            <Pressable
-              style={[
-                activePopover === 'sheetMenu' && Platform.OS === 'web' && sheetMenuAnchor
-                  ? styles.contextBackdrop
-                  : styles.modalBackdrop,
-                activePopover === 'sheetMenu' &&
-                  (Platform.OS !== 'web' || !sheetMenuAnchor) && {
-                    justifyContent: 'flex-end',
-                    paddingBottom: isCompact ? 86 : 56,
-                  },
-              ]}
-              onPress={() => {
-                setShowSheetColorPicker(false);
-                setActivePopover('none');
-              }}
-            >
-              {activePopover === 'sheetMenu' && menuSheetId ? (
-                (() => {
-                  const targetSheet = sheets.find((s) => s.id === menuSheetId);
-                  const targetIdx = sheets.findIndex((s) => s.id === menuSheetId);
-                  const canDelete = sheets.length > 1;
-                  const canMoveLeft = targetIdx > 0;
-                  const canMoveRight = targetIdx !== -1 && targetIdx < sheets.length - 1;
-                  const winW =
-                    Platform.OS === 'web'
-                      ? (globalThis as any).window?.innerWidth || 1000
-                      : windowWidth;
-                  const winH =
-                    Platform.OS === 'web' ? (globalThis as any).window?.innerHeight || 720 : 700;
-                  const anchoredStyle: any =
-                    Platform.OS === 'web' && sheetMenuAnchor
-                      ? {
-                          position: 'fixed',
-                          left: Math.max(8, Math.min(winW - 224, sheetMenuAnchor.x)),
-                          bottom: Math.max(48, winH - sheetMenuAnchor.y + 4),
-                        }
-                      : null;
+              focusGridContainer();
+            };
 
-                  return (
+            const isBottomDocked = activePopover === 'sheetMenu' || activePopover === 'sheetList';
+            const isWebAnchored =
+              Platform.OS === 'web' &&
+              popoverAnchor !== null &&
+              activePopover !== 'csvModal' &&
+              activePopover !== 'colStats';
+
+            const winW =
+              Platform.OS === 'web' ? (globalThis as any).window?.innerWidth || 1000 : windowWidth;
+            const winH =
+              Platform.OS === 'web' ? (globalThis as any).window?.innerHeight || 720 : 700;
+
+            const estCardW =
+              activePopover === 'borders'
+                ? 304
+                : activePopover === 'textColor' || activePopover === 'fillColor'
+                  ? 284
+                  : activePopover === 'sheetList'
+                    ? 236
+                    : activePopover === 'sheetMenu'
+                      ? 216
+                      : 184;
+
+            const webFixedCardStyle: any =
+              isWebAnchored && popoverAnchor
+                ? popoverAnchor.placement === 'above'
+                  ? {
+                      position: 'fixed',
+                      left: Math.max(8, Math.min(winW - estCardW - 8, popoverAnchor.x)),
+                      bottom: Math.max(48, winH - popoverAnchor.y),
+                    }
+                  : {
+                      position: 'fixed',
+                      left: Math.max(8, Math.min(winW - estCardW - 8, popoverAnchor.x)),
+                      top: Math.max(8, Math.min(winH - 260, popoverAnchor.y)),
+                    }
+                : null;
+
+            return (
+              <Modal
+                transparent
+                animationType="fade"
+                visible={true}
+                onRequestClose={closePopover}
+              >
+                <Pressable
+                  style={[
+                    isWebAnchored ? styles.contextBackdrop : styles.modalBackdrop,
+                    !isWebAnchored &&
+                      isBottomDocked && {
+                        justifyContent: 'flex-end',
+                        paddingBottom: isCompact ? 118 : 68,
+                      },
+                  ]}
+                  onPress={closePopover}
+                >
+                  {activePopover === 'sheetMenu' && menuSheetId ? (
+                    (() => {
+                      const targetSheet = sheets.find((s) => s.id === menuSheetId);
+                      const targetIdx = sheets.findIndex((s) => s.id === menuSheetId);
+                      const canDelete = sheets.length > 1;
+                      const canMoveLeft = targetIdx > 0;
+                      const canMoveRight = targetIdx !== -1 && targetIdx < sheets.length - 1;
+
+                      const actions: Array<() => void> = [];
+                      let navIdx = 0;
+
+                      const nextNavIdx = (action?: () => void) => {
+                        if (!action) return -1;
+                        const idx = navIdx++;
+                        actions.push(action);
+                        return idx;
+                      };
+
+                      const deleteIdx = nextNavIdx(
+                        canDelete
+                          ? () => {
+                              handleDeleteSheet(menuSheetId);
+                              focusGridContainer();
+                            }
+                          : undefined
+                      );
+                      const dupIdx = nextNavIdx(() => {
+                        handleDuplicateSheet(menuSheetId);
+                        focusGridContainer();
+                      });
+                      const renameIdx = nextNavIdx(() => {
+                        setActivePopover('none');
+                        if (targetSheet) {
+                          setRenameText(targetSheet.name);
+                          setRenamingSheetId(targetSheet.id);
+                        }
+                      });
+                      const clearIdx = nextNavIdx(() => {
+                        setActivePopover('none');
+                        setSheets((prev) =>
+                          prev.map((s) =>
+                            s.id === menuSheetId ? { ...s, data: {}, formats: {} } : s
+                          )
+                        );
+                        focusGridContainer();
+                      });
+                      const colorToggleIdx = nextNavIdx(() =>
+                        setShowSheetColorPicker((v) => !v)
+                      );
+                      const swatchStartIdx = showSheetColorPicker ? navIdx : -1;
+                      if (showSheetColorPicker) {
+                        for (const hex of SHEET_TAB_COLORS) {
+                          nextNavIdx(() => {
+                            handleSetSheetColor(menuSheetId, hex);
+                            focusGridContainer();
+                          });
+                        }
+                      }
+                      const colorResetIdx = showSheetColorPicker
+                        ? nextNavIdx(() => {
+                            handleSetSheetColor(menuSheetId, undefined);
+                            focusGridContainer();
+                          })
+                        : -1;
+                      const moveRightIdx = nextNavIdx(
+                        canMoveRight
+                          ? () => {
+                              handleMoveSheet(menuSheetId, 1);
+                              focusGridContainer();
+                            }
+                          : undefined
+                      );
+                      const moveLeftIdx = nextNavIdx(
+                        canMoveLeft
+                          ? () => {
+                              handleMoveSheet(menuSheetId, -1);
+                              focusGridContainer();
+                            }
+                          : undefined
+                      );
+
+                      menuControllerRef.current = { cols: 1, actions, close: closePopover };
+
+                      return (
+                        <Pressable
+                          onPress={(e) => e.stopPropagation()}
+                          style={[
+                            styles.sheetMenuCard,
+                            {
+                              backgroundColor: palette.popoverBg,
+                              borderColor: palette.border,
+                            },
+                            webFixedCardStyle,
+                            Platform.OS === 'web' &&
+                              ({ outlineStyle: 'none', outlineWidth: 0 } as any),
+                          ]}
+                        >
+                          <ScrollView
+                            ref={menuScrollRef}
+                            style={{ maxHeight: Math.min(340, winH - 96) }}
+                            onLayout={(e) => {
+                              menuScrollViewportHRef.current = e.nativeEvent.layout.height;
+                            }}
+                            onScroll={(e) => {
+                              menuScrollOffsetRef.current = e.nativeEvent.contentOffset.y;
+                            }}
+                            scrollEventThrottle={16}
+                            showsVerticalScrollIndicator={true}
+                          >
+                            <TouchableOpacity
+                              disabled={!canDelete}
+                              onPress={() => canDelete && handleDeleteSheet(menuSheetId)}
+                              onLayout={(e) => {
+                                if (deleteIdx >= 0) {
+                                  menuItemPosRef.current[deleteIdx] = {
+                                    y: e.nativeEvent.layout.y,
+                                    h: e.nativeEvent.layout.height,
+                                  };
+                                }
+                              }}
+                              {...(Platform.OS === 'web' && canDelete
+                                ? ({ onMouseEnter: () => setMenuFocusIdx(deleteIdx) } as any)
+                                : {})}
+                              style={[
+                                styles.sheetMenuItem,
+                                !canDelete && styles.toolDisabled,
+                                deleteIdx >= 0 &&
+                                  menuFocusIdx === deleteIdx && {
+                                    backgroundColor: palette.toolbarActiveBg,
+                                  },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.sheetMenuText,
+                                  { color: canDelete ? '#ef4444' : palette.mutedText },
+                                ]}
+                              >
+                                Delete
+                              </Text>
+                            </TouchableOpacity>
+
+                            <TouchableOpacity
+                              onPress={() => handleDuplicateSheet(menuSheetId)}
+                              onLayout={(e) => {
+                                menuItemPosRef.current[dupIdx] = {
+                                  y: e.nativeEvent.layout.y,
+                                  h: e.nativeEvent.layout.height,
+                                };
+                              }}
+                              {...(Platform.OS === 'web'
+                                ? ({ onMouseEnter: () => setMenuFocusIdx(dupIdx) } as any)
+                                : {})}
+                              style={[
+                                styles.sheetMenuItem,
+                                menuFocusIdx === dupIdx && {
+                                  backgroundColor: palette.toolbarActiveBg,
+                                },
+                              ]}
+                            >
+                              <Text style={[styles.sheetMenuText, { color: palette.cellText }]}>
+                                Duplicate
+                              </Text>
+                            </TouchableOpacity>
+
+                            <TouchableOpacity
+                              onPress={() => {
+                                setActivePopover('none');
+                                if (targetSheet) {
+                                  setRenameText(targetSheet.name);
+                                  setRenamingSheetId(targetSheet.id);
+                                }
+                              }}
+                              onLayout={(e) => {
+                                menuItemPosRef.current[renameIdx] = {
+                                  y: e.nativeEvent.layout.y,
+                                  h: e.nativeEvent.layout.height,
+                                };
+                              }}
+                              {...(Platform.OS === 'web'
+                                ? ({ onMouseEnter: () => setMenuFocusIdx(renameIdx) } as any)
+                                : {})}
+                              style={[
+                                styles.sheetMenuItem,
+                                menuFocusIdx === renameIdx && {
+                                  backgroundColor: palette.toolbarActiveBg,
+                                },
+                              ]}
+                            >
+                              <Text style={[styles.sheetMenuText, { color: palette.cellText }]}>
+                                Rename
+                              </Text>
+                            </TouchableOpacity>
+
+                            <TouchableOpacity
+                              onPress={() => {
+                                setActivePopover('none');
+                                setSheets((prev) =>
+                                  prev.map((s) =>
+                                    s.id === menuSheetId ? { ...s, data: {}, formats: {} } : s
+                                  )
+                                );
+                              }}
+                              onLayout={(e) => {
+                                menuItemPosRef.current[clearIdx] = {
+                                  y: e.nativeEvent.layout.y,
+                                  h: e.nativeEvent.layout.height,
+                                };
+                              }}
+                              {...(Platform.OS === 'web'
+                                ? ({ onMouseEnter: () => setMenuFocusIdx(clearIdx) } as any)
+                                : {})}
+                              style={[
+                                styles.sheetMenuItem,
+                                menuFocusIdx === clearIdx && {
+                                  backgroundColor: palette.toolbarActiveBg,
+                                },
+                              ]}
+                            >
+                              <Text style={[styles.sheetMenuText, { color: palette.cellText }]}>
+                                Clear sheet
+                              </Text>
+                            </TouchableOpacity>
+
+                            <TouchableOpacity
+                              onPress={() => setShowSheetColorPicker((v) => !v)}
+                              onLayout={(e) => {
+                                menuItemPosRef.current[colorToggleIdx] = {
+                                  y: e.nativeEvent.layout.y,
+                                  h: e.nativeEvent.layout.height,
+                                };
+                              }}
+                              {...(Platform.OS === 'web'
+                                ? ({ onMouseEnter: () => setMenuFocusIdx(colorToggleIdx) } as any)
+                                : {})}
+                              style={[
+                                styles.sheetMenuItem,
+                                menuFocusIdx === colorToggleIdx && {
+                                  backgroundColor: palette.toolbarActiveBg,
+                                },
+                              ]}
+                            >
+                              <View style={styles.sheetMenuRowSpread}>
+                                <View style={styles.sheetMenuColorLabel}>
+                                  <Text style={[styles.sheetMenuText, { color: palette.cellText }]}>
+                                    Change color
+                                  </Text>
+                                  {targetSheet?.tabColor ? (
+                                    <View
+                                      style={[
+                                        styles.sheetColorPreviewDot,
+                                        { backgroundColor: targetSheet.tabColor },
+                                      ]}
+                                    />
+                                  ) : null}
+                                </View>
+                                <Text style={{ color: palette.mutedText, fontSize: 12 }}>
+                                  {showSheetColorPicker ? '▾' : '▸'}
+                                </Text>
+                              </View>
+                            </TouchableOpacity>
+
+                            {showSheetColorPicker && (
+                              <View
+                                onLayout={(e) => {
+                                  menuSubGridYRef.current = e.nativeEvent.layout.y;
+                                }}
+                                style={[
+                                  styles.sheetColorSubGrid,
+                                  {
+                                    borderTopColor: palette.border,
+                                    borderBottomColor: palette.border,
+                                  },
+                                ]}
+                              >
+                                {SHEET_TAB_COLORS.map((hex, sIdx) => {
+                                  const idx = swatchStartIdx + sIdx;
+                                  const isFocused = menuFocusIdx === idx;
+                                  const isSelected = targetSheet?.tabColor === hex;
+                                  return (
+                                    <TouchableOpacity
+                                      key={hex}
+                                      onPress={() => handleSetSheetColor(menuSheetId, hex)}
+                                        onLayout={(e) => {
+                                          menuItemPosRef.current[idx] = {
+                                            y: menuSubGridYRef.current + e.nativeEvent.layout.y,
+                                            h: e.nativeEvent.layout.height,
+                                          };
+                                        }}
+                                      {...(Platform.OS === 'web'
+                                        ? ({ onMouseEnter: () => setMenuFocusIdx(idx) } as any)
+                                        : {})}
+                                      style={[
+                                        styles.colorSwatch,
+                                        {
+                                          backgroundColor: hex,
+                                          borderColor: isFocused
+                                            ? resolvedAccent
+                                            : isSelected
+                                              ? palette.cellText
+                                              : palette.border,
+                                          borderWidth: isFocused || isSelected ? 2 : 0.5,
+                                        },
+                                      ]}
+                                    />
+                                  );
+                                })}
+                                <TouchableOpacity
+                                  onPress={() => handleSetSheetColor(menuSheetId, undefined)}
+                                  {...(Platform.OS === 'web'
+                                    ? ({
+                                        onMouseEnter: () => setMenuFocusIdx(colorResetIdx),
+                                      } as any)
+                                    : {})}
+                                  style={[
+                                    styles.sheetColorResetBtn,
+                                    {
+                                      borderColor:
+                                        menuFocusIdx === colorResetIdx
+                                          ? resolvedAccent
+                                          : palette.border,
+                                      backgroundColor:
+                                        menuFocusIdx === colorResetIdx
+                                          ? palette.toolbarActiveBg
+                                          : palette.toolbarBtnBg,
+                                    },
+                                  ]}
+                                >
+                                  <Text
+                                    style={{
+                                      color:
+                                        menuFocusIdx === colorResetIdx
+                                          ? palette.toolbarActiveText
+                                          : palette.mutedText,
+                                      fontSize: 11,
+                                      fontWeight: '600',
+                                    }}
+                                  >
+                                    Reset
+                                  </Text>
+                                </TouchableOpacity>
+                              </View>
+                            )}
+
+                            <View
+                              style={[styles.contextDivider, { backgroundColor: palette.border }]}
+                            />
+
+                            <TouchableOpacity
+                              disabled={!canMoveRight}
+                              onPress={() => canMoveRight && handleMoveSheet(menuSheetId, 1)}
+                              onLayout={(e) => {
+                                if (moveRightIdx >= 0) {
+                                  menuItemPosRef.current[moveRightIdx] = {
+                                    y: e.nativeEvent.layout.y,
+                                    h: e.nativeEvent.layout.height,
+                                  };
+                                }
+                              }}
+                              {...(Platform.OS === 'web' && canMoveRight
+                                ? ({ onMouseEnter: () => setMenuFocusIdx(moveRightIdx) } as any)
+                                : {})}
+                              style={[
+                                styles.sheetMenuItem,
+                                !canMoveRight && styles.toolDisabled,
+                                moveRightIdx >= 0 &&
+                                  menuFocusIdx === moveRightIdx && {
+                                    backgroundColor: palette.toolbarActiveBg,
+                                  },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.sheetMenuText,
+                                  { color: canMoveRight ? palette.cellText : palette.mutedText },
+                                ]}
+                              >
+                                Move right
+                              </Text>
+                            </TouchableOpacity>
+
+                            <TouchableOpacity
+                              disabled={!canMoveLeft}
+                              onPress={() => canMoveLeft && handleMoveSheet(menuSheetId, -1)}
+                              onLayout={(e) => {
+                                if (moveLeftIdx >= 0) {
+                                  menuItemPosRef.current[moveLeftIdx] = {
+                                    y: e.nativeEvent.layout.y,
+                                    h: e.nativeEvent.layout.height,
+                                  };
+                                }
+                              }}
+                              {...(Platform.OS === 'web' && canMoveLeft
+                                ? ({ onMouseEnter: () => setMenuFocusIdx(moveLeftIdx) } as any)
+                                : {})}
+                              style={[
+                                styles.sheetMenuItem,
+                                !canMoveLeft && styles.toolDisabled,
+                                moveLeftIdx >= 0 &&
+                                  menuFocusIdx === moveLeftIdx && {
+                                    backgroundColor: palette.toolbarActiveBg,
+                                  },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.sheetMenuText,
+                                  { color: canMoveLeft ? palette.cellText : palette.mutedText },
+                                ]}
+                              >
+                                Move left
+                              </Text>
+                            </TouchableOpacity>
+                          </ScrollView>
+                        </Pressable>
+                      );
+                    })()
+                  ) : (
                     <Pressable
-                      onPress={(e) => e.stopPropagation()}
                       style={[
-                        styles.sheetMenuCard,
+                        styles.popoverCard,
                         {
                           backgroundColor: palette.popoverBg,
                           borderColor: palette.border,
                         },
-                        anchoredStyle,
-                        Platform.OS === 'web' && ({ outlineStyle: 'none', outlineWidth: 0 } as any),
+                        webFixedCardStyle,
+                        Platform.OS === 'web' &&
+                          ({ outlineStyle: 'none', outlineWidth: 0 } as any),
                       ]}
+                      onPress={(e) => e.stopPropagation()}
                     >
-                      <TouchableOpacity
-                        disabled={!canDelete}
-                        onPress={() => canDelete && handleDeleteSheet(menuSheetId)}
-                        style={[styles.sheetMenuItem, !canDelete && styles.toolDisabled]}
-                      >
-                        <Text
-                          style={[
-                            styles.sheetMenuText,
-                            { color: canDelete ? '#ef4444' : palette.mutedText },
-                          ]}
-                        >
-                          Delete
-                        </Text>
-                      </TouchableOpacity>
-
-                      <TouchableOpacity
-                        onPress={() => handleDuplicateSheet(menuSheetId)}
-                        style={styles.sheetMenuItem}
-                      >
-                        <Text style={[styles.sheetMenuText, { color: palette.cellText }]}>
-                          Duplicate
-                        </Text>
-                      </TouchableOpacity>
-
-                      <TouchableOpacity
-                        onPress={() => {
-                          setActivePopover('none');
-                          if (targetSheet) {
-                            setRenameText(targetSheet.name);
-                            setRenamingSheetId(targetSheet.id);
-                          }
-                        }}
-                        style={styles.sheetMenuItem}
-                      >
-                        <Text style={[styles.sheetMenuText, { color: palette.cellText }]}>
-                          Rename
-                        </Text>
-                      </TouchableOpacity>
-
-                      <TouchableOpacity
-                        onPress={() => {
-                          setActivePopover('none');
-                          setSheets((prev) =>
-                            prev.map((s) =>
-                              s.id === menuSheetId ? { ...s, data: {}, formats: {} } : s
-                            )
-                          );
-                        }}
-                        style={styles.sheetMenuItem}
-                      >
-                        <Text style={[styles.sheetMenuText, { color: palette.cellText }]}>
-                          Clear sheet
-                        </Text>
-                      </TouchableOpacity>
-
-                      <TouchableOpacity
-                        onPress={() => setShowSheetColorPicker((v) => !v)}
-                        style={styles.sheetMenuItem}
-                      >
-                        <View style={styles.sheetMenuRowSpread}>
-                          <View style={styles.sheetMenuColorLabel}>
-                            <Text style={[styles.sheetMenuText, { color: palette.cellText }]}>
-                              Change color
-                            </Text>
-                            {targetSheet?.tabColor ? (
-                              <View
-                                style={[
-                                  styles.sheetColorPreviewDot,
-                                  { backgroundColor: targetSheet.tabColor },
-                                ]}
-                              />
-                            ) : null}
-                          </View>
-                          <Text style={{ color: palette.mutedText, fontSize: 12 }}>
-                            {showSheetColorPicker ? '▾' : '▸'}
-                          </Text>
-                        </View>
-                      </TouchableOpacity>
-
-                      {showSheetColorPicker && (
-                        <View
-                          style={[
-                            styles.sheetColorSubGrid,
-                            { borderTopColor: palette.border, borderBottomColor: palette.border },
-                          ]}
-                        >
-                          {SHEET_TAB_COLORS.map((hex) => (
-                            <TouchableOpacity
-                              key={hex}
-                              onPress={() => handleSetSheetColor(menuSheetId, hex)}
-                              style={[
-                                styles.colorSwatch,
-                                {
-                                  backgroundColor: hex,
-                                  borderColor:
-                                    targetSheet?.tabColor === hex
-                                      ? palette.cellText
-                                      : palette.border,
-                                  borderWidth: targetSheet?.tabColor === hex ? 2 : 0.5,
-                                },
-                              ]}
-                            />
-                          ))}
-                          <TouchableOpacity
-                            onPress={() => handleSetSheetColor(menuSheetId, undefined)}
-                            style={[
-                              styles.sheetColorResetBtn,
-                              { borderColor: palette.border, backgroundColor: palette.toolbarBtnBg },
-                            ]}
-                          >
-                            <Text style={{ color: palette.mutedText, fontSize: 11, fontWeight: '600' }}>
-                              Reset
-                            </Text>
-                          </TouchableOpacity>
-                        </View>
-                      )}
-
-                      <View style={[styles.contextDivider, { backgroundColor: palette.border }]} />
-
-                      <TouchableOpacity
-                        disabled={!canMoveRight}
-                        onPress={() => canMoveRight && handleMoveSheet(menuSheetId, 1)}
-                        style={[styles.sheetMenuItem, !canMoveRight && styles.toolDisabled]}
-                      >
-                        <Text
-                          style={[
-                            styles.sheetMenuText,
-                            { color: canMoveRight ? palette.cellText : palette.mutedText },
-                          ]}
-                        >
-                          Move right
-                        </Text>
-                      </TouchableOpacity>
-
-                      <TouchableOpacity
-                        disabled={!canMoveLeft}
-                        onPress={() => canMoveLeft && handleMoveSheet(menuSheetId, -1)}
-                        style={[styles.sheetMenuItem, !canMoveLeft && styles.toolDisabled]}
-                      >
-                        <Text
-                          style={[
-                            styles.sheetMenuText,
-                            { color: canMoveLeft ? palette.cellText : palette.mutedText },
-                          ]}
-                        >
-                          Move left
-                        </Text>
-                      </TouchableOpacity>
-                    </Pressable>
-                  );
-                })()
-              ) : (
-              <Pressable
-                style={[
-                  styles.popoverCard,
-                  {
-                    backgroundColor: palette.popoverBg,
-                    borderColor: palette.border,
-                  },
-                  Platform.OS === 'web' && ({ outlineStyle: 'none', outlineWidth: 0 } as any),
-                ]}
-                onPress={(e) => e.stopPropagation()}
-              >
-                {activePopover === 'zoom' && (
-                  <View style={{ width: 160 }}>
-                    <Text style={[styles.popoverTitle, { color: palette.cellText }]}>
-                      Zoom Level
-                    </Text>
-                    {ZOOM_LEVELS.map((lvl) => (
-                      <TouchableOpacity
-                        key={lvl}
-                        onPress={() => {
-                          setZoom(lvl);
-                          setActivePopover('none');
-                        }}
-                        style={[
-                          styles.popoverRow,
-                          zoom === lvl && { backgroundColor: palette.toolbarActiveBg },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.popoverRowText,
-                            {
-                              color:
-                                zoom === lvl ? palette.toolbarActiveText : palette.cellText,
-                            },
-                          ]}
-                        >
-                          {lvl}%
-                        </Text>
-                      </TouchableOpacity>
-                    ))}
-                  </View>
-                )}
-
-                {(activePopover === 'textColor' || activePopover === 'fillColor') && (
-                  <View style={{ width: 256 }}>
-                    <View style={styles.popoverHeaderRow}>
-                      <Text style={[styles.popoverTitle, { color: palette.cellText }]}>
-                        {activePopover === 'textColor' ? 'Text Color' : 'Fill Color'}
-                      </Text>
-                      <TouchableOpacity
-                        onPress={() => {
-                          applyFormatToSelection((f) => ({
-                            ...f,
-                            [activePopover === 'textColor' ? 'textColor' : 'bgColor']:
-                              undefined,
-                          }));
-                          setActivePopover('none');
-                        }}
-                      >
-                        <Text style={{ color: resolvedAccent, fontSize: 12, fontWeight: '600' }}>
-                          Reset
-                        </Text>
-                      </TouchableOpacity>
-                    </View>
-                    <View style={styles.paletteGrid}>
-                      {PALETTE_COLORS.map((hex) => (
-                        <TouchableOpacity
-                          key={hex}
-                          onPress={() => {
-                            applyFormatToSelection((f) => ({
-                              ...f,
-                              [activePopover === 'textColor' ? 'textColor' : 'bgColor']: hex,
-                            }));
-                            setActivePopover('none');
-                          }}
-                          style={[
-                            styles.colorSwatch,
-                            { backgroundColor: hex, borderColor: palette.border },
-                          ]}
-                        />
-                      ))}
-                    </View>
-                  </View>
-                )}
-
-                {activePopover === 'sheetList' && (
-                  <View style={{ width: 220 }}>
-                    <Text style={[styles.popoverTitle, { color: palette.cellText }]}>
-                      Sheets ({sheets.length})
-                    </Text>
-                    {sheets.map((s) => (
-                      <TouchableOpacity
-                        key={s.id}
-                        onPress={() => handleSwitchSheet(s.id)}
-                        style={[
-                          styles.popoverRow,
-                          s.id === activeSheet.id && {
-                            backgroundColor: palette.toolbarActiveBg,
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.popoverRowText,
-                            {
-                              color:
-                                s.id === activeSheet.id
-                                  ? palette.toolbarActiveText
-                                  : palette.cellText,
-                            },
-                          ]}
-                        >
-                          {s.id === activeSheet.id ? '✓ ' : ''}
-                          {s.name}
-                        </Text>
-                      </TouchableOpacity>
-                    ))}
-                  </View>
-                )}
-
-                {activePopover === 'borders' && (
-                  <View style={{ width: 276 }}>
-                    <View style={styles.popoverHeaderRow}>
-                      <Text style={[styles.popoverTitle, { color: palette.cellText, marginBottom: 0 }]}>
-                        Cell Borders
-                      </Text>
-                      <TouchableOpacity
-                        onPress={() => {
-                          applyBorderToSelection('none');
-                          setActivePopover('none');
-                        }}
-                      >
-                        <Text style={{ color: resolvedAccent, fontSize: 12, fontWeight: '600' }}>
-                          Clear
-                        </Text>
-                      </TouchableOpacity>
-                    </View>
-
-                    <View style={styles.bordersGrid}>
-                      {BORDER_PRESETS.map((preset) => {
-                        const isSelectedPreset = activeFormat.border === preset.type;
-                        return (
-                          <TouchableOpacity
-                            key={preset.type}
-                            onPress={() => {
-                              applyBorderToSelection(preset.type);
+                      {activePopover === 'zoom' &&
+                        (() => {
+                          menuControllerRef.current = {
+                            cols: 1,
+                            actions: ZOOM_LEVELS.map((lvl) => () => {
+                              setZoom(lvl);
                               setActivePopover('none');
-                            }}
-                            style={[
-                              styles.borderPresetBtn,
-                              {
-                                backgroundColor: isSelectedPreset
-                                  ? palette.toolbarActiveBg
-                                  : palette.toolbarBtnBg,
-                                borderColor: isSelectedPreset
-                                  ? resolvedAccent
-                                  : palette.toolbarBorder,
-                              },
-                            ]}
-                          >
-                            <BorderDiagramIcon
-                              type={preset.type}
-                              color={
-                                isSelectedPreset
-                                  ? palette.toolbarActiveText
-                                  : selectedBorderColor || palette.cellText
-                              }
-                              faintColor={palette.toolbarDivider}
-                            />
-                            <Text
-                              numberOfLines={1}
-                              style={[
-                                styles.borderPresetLabel,
-                                {
-                                  color: isSelectedPreset
-                                    ? palette.toolbarActiveText
-                                    : palette.mutedText,
-                                },
-                              ]}
-                            >
-                              {preset.label}
-                            </Text>
-                          </TouchableOpacity>
-                        );
-                      })}
-                    </View>
+                              focusGridContainer();
+                            }),
+                            close: closePopover,
+                          };
+                          return (
+                            <View style={{ width: 156 }}>
+                              <Text style={[styles.popoverTitle, { color: palette.cellText }]}>
+                                Zoom Level
+                              </Text>
+                              <ScrollView
+                                ref={menuScrollRef}
+                                style={{ maxHeight: 240 }}
+                                onLayout={(e) => {
+                                  menuScrollViewportHRef.current = e.nativeEvent.layout.height;
+                                }}
+                                onScroll={(e) => {
+                                  menuScrollOffsetRef.current = e.nativeEvent.contentOffset.y;
+                                }}
+                                scrollEventThrottle={16}
+                                showsVerticalScrollIndicator={true}
+                              >
+                                {ZOOM_LEVELS.map((lvl, idx) => {
+                                  const isActive = zoom === lvl;
+                                  const isFocused = menuFocusIdx === idx;
+                                  return (
+                                    <TouchableOpacity
+                                      key={lvl}
+                                      onPress={() => {
+                                        setZoom(lvl);
+                                        setActivePopover('none');
+                                        focusGridContainer();
+                                      }}
+                                      onLayout={(e) => {
+                                        menuItemPosRef.current[idx] = {
+                                          y: e.nativeEvent.layout.y,
+                                          h: e.nativeEvent.layout.height,
+                                        };
+                                      }}
+                                      {...(Platform.OS === 'web'
+                                        ? ({ onMouseEnter: () => setMenuFocusIdx(idx) } as any)
+                                        : {})}
+                                      style={[
+                                        styles.popoverRow,
+                                        (isFocused || isActive) && {
+                                          backgroundColor: isFocused
+                                            ? palette.toolbarActiveBg
+                                            : palette.toolbarBg,
+                                        },
+                                      ]}
+                                    >
+                                      <Text
+                                        style={[
+                                          styles.popoverRowText,
+                                          {
+                                            color: isFocused
+                                              ? palette.toolbarActiveText
+                                              : isActive
+                                                ? resolvedAccent
+                                                : palette.cellText,
+                                            fontWeight: isActive || isFocused ? '700' : '500',
+                                          },
+                                        ]}
+                                      >
+                                        {isActive ? '✓ ' : '   '}
+                                        {lvl}%
+                                      </Text>
+                                    </TouchableOpacity>
+                                  );
+                                })}
+                              </ScrollView>
+                            </View>
+                          );
+                        })()}
 
-                    <View style={[styles.contextDivider, { backgroundColor: palette.border, marginVertical: 10 }]} />
+                      {(activePopover === 'textColor' || activePopover === 'fillColor') &&
+                        (() => {
+                          const propKey = activePopover === 'textColor' ? 'textColor' : 'bgColor';
+                          const resetAction = () => {
+                            applyFormatToSelection((f) => ({ ...f, [propKey]: undefined }));
+                            setActivePopover('none');
+                            focusGridContainer();
+                          };
+                          menuControllerRef.current = {
+                            cols: 8,
+                            actions: [
+                              ...PALETTE_COLORS.map((hex) => () => {
+                                applyFormatToSelection((f) => ({ ...f, [propKey]: hex }));
+                                setActivePopover('none');
+                                focusGridContainer();
+                              }),
+                              resetAction,
+                            ],
+                            close: closePopover,
+                          };
+                          const resetIdx = PALETTE_COLORS.length;
+                          return (
+                            <View style={{ width: 256 }}>
+                              <View style={styles.popoverHeaderRow}>
+                                <Text style={[styles.popoverTitle, { color: palette.cellText }]}>
+                                  {activePopover === 'textColor' ? 'Text Color' : 'Fill Color'}
+                                </Text>
+                                <TouchableOpacity
+                                  onPress={resetAction}
+                                  {...(Platform.OS === 'web'
+                                    ? ({ onMouseEnter: () => setMenuFocusIdx(resetIdx) } as any)
+                                    : {})}
+                                  style={
+                                    menuFocusIdx === resetIdx
+                                      ? {
+                                          backgroundColor: palette.toolbarActiveBg,
+                                          paddingHorizontal: 6,
+                                          paddingVertical: 2,
+                                          borderRadius: 4,
+                                        }
+                                      : undefined
+                                  }
+                                >
+                                  <Text
+                                    style={{
+                                      color: resolvedAccent,
+                                      fontSize: 12,
+                                      fontWeight: '600',
+                                    }}
+                                  >
+                                    Reset
+                                  </Text>
+                                </TouchableOpacity>
+                              </View>
+                              <ScrollView
+                                ref={menuScrollRef}
+                                style={{ maxHeight: 240 }}
+                                onLayout={(e) => {
+                                  menuScrollViewportHRef.current = e.nativeEvent.layout.height;
+                                }}
+                                onScroll={(e) => {
+                                  menuScrollOffsetRef.current = e.nativeEvent.contentOffset.y;
+                                }}
+                                scrollEventThrottle={16}
+                                showsVerticalScrollIndicator={true}
+                              >
+                                <View style={styles.paletteGrid}>
+                                  {PALETTE_COLORS.map((hex, idx) => {
+                                    const isFocused = menuFocusIdx === idx;
+                                    return (
+                                      <TouchableOpacity
+                                        key={hex}
+                                        onPress={() => {
+                                          applyFormatToSelection((f) => ({
+                                            ...f,
+                                            [propKey]: hex,
+                                          }));
+                                          setActivePopover('none');
+                                          focusGridContainer();
+                                        }}
+                                        onLayout={(e) => {
+                                          menuItemPosRef.current[idx] = {
+                                            y: e.nativeEvent.layout.y,
+                                            h: e.nativeEvent.layout.height,
+                                          };
+                                        }}
+                                        {...(Platform.OS === 'web'
+                                          ? ({ onMouseEnter: () => setMenuFocusIdx(idx) } as any)
+                                          : {})}
+                                        style={[
+                                          styles.colorSwatch,
+                                          {
+                                            backgroundColor: hex,
+                                            borderColor: isFocused ? resolvedAccent : palette.border,
+                                            borderWidth: isFocused ? 2.5 : 0.5,
+                                          },
+                                        ]}
+                                      />
+                                    );
+                                  })}
+                                </View>
+                              </ScrollView>
+                            </View>
+                          );
+                        })()}
 
-                    <View style={styles.popoverHeaderRow}>
-                      <Text style={{ color: palette.mutedText, fontSize: 11.5, fontWeight: '600' }}>
-                        Border color
-                      </Text>
-                      {selectedBorderColor && (
-                        <TouchableOpacity onPress={() => setSelectedBorderColor(null)}>
-                          <Text style={{ color: resolvedAccent, fontSize: 11.5, fontWeight: '600' }}>
-                            Default
-                          </Text>
-                        </TouchableOpacity>
-                      )}
-                    </View>
-                    <View style={styles.paletteGrid}>
-                      {BORDER_SWATCHES.map((hex) => {
-                        const activeSwatch = (selectedBorderColor || palette.cellText) === hex;
-                        return (
-                          <TouchableOpacity
-                            key={hex}
-                            onPress={() => setSelectedBorderColor(hex)}
-                            style={[
-                              styles.colorSwatch,
-                              {
-                                backgroundColor: hex,
-                                borderColor: activeSwatch ? resolvedAccent : palette.border,
-                                borderWidth: activeSwatch ? 2 : 0.5,
-                              },
-                            ]}
-                          />
-                        );
-                      })}
-                    </View>
-                  </View>
-                )}
+                      {activePopover === 'sheetList' &&
+                        (() => {
+                          menuControllerRef.current = {
+                            cols: 1,
+                            actions: sheets.map((s) => () => {
+                              handleSwitchSheet(s.id);
+                              focusGridContainer();
+                            }),
+                            close: closePopover,
+                          };
+                          return (
+                            <View style={{ width: 214 }}>
+                              <Text
+                                style={[
+                                  styles.popoverTitle,
+                                  { color: palette.cellText, marginBottom: 6 },
+                                ]}
+                              >
+                                Sheets ({sheets.length})
+                              </Text>
+                              <ScrollView
+                                ref={menuScrollRef}
+                                style={{ maxHeight: Math.min(280, winH - 110) }}
+                                onLayout={(e) => {
+                                  menuScrollViewportHRef.current = e.nativeEvent.layout.height;
+                                }}
+                                onScroll={(e) => {
+                                  menuScrollOffsetRef.current = e.nativeEvent.contentOffset.y;
+                                }}
+                                scrollEventThrottle={16}
+                                showsVerticalScrollIndicator={true}
+                              >
+                                {sheets.map((s, idx) => {
+                                  const isCurrent = s.id === activeSheet.id;
+                                  const isFocused = menuFocusIdx === idx;
+                                  return (
+                                    <TouchableOpacity
+                                      key={s.id}
+                                      onPress={() => {
+                                        handleSwitchSheet(s.id);
+                                        focusGridContainer();
+                                      }}
+                                      onLayout={(e) => {
+                                        menuItemPosRef.current[idx] = {
+                                          y: e.nativeEvent.layout.y,
+                                          h: e.nativeEvent.layout.height,
+                                        };
+                                      }}
+                                      {...(Platform.OS === 'web'
+                                        ? ({ onMouseEnter: () => setMenuFocusIdx(idx) } as any)
+                                        : {})}
+                                      style={[
+                                        styles.popoverRow,
+                                        styles.sheetListRow,
+                                        (isFocused || isCurrent) && {
+                                          backgroundColor: isFocused
+                                            ? palette.toolbarActiveBg
+                                            : palette.toolbarBg,
+                                        },
+                                      ]}
+                                    >
+                                      <View style={styles.sheetListLeft}>
+                                        <Text
+                                          style={[
+                                            styles.sheetTabDot,
+                                            {
+                                              color:
+                                                s.tabColor ||
+                                                (isCurrent
+                                                  ? palette.emeraldAccent
+                                                  : palette.mutedText),
+                                            },
+                                          ]}
+                                        >
+                                          ▦
+                                        </Text>
+                                        <Text
+                                          numberOfLines={1}
+                                          style={[
+                                            styles.popoverRowText,
+                                            {
+                                              color: isFocused
+                                                ? palette.toolbarActiveText
+                                                : isCurrent
+                                                  ? resolvedAccent
+                                                  : palette.cellText,
+                                              fontWeight: isCurrent || isFocused ? '700' : '500',
+                                            },
+                                          ]}
+                                        >
+                                          {s.name}
+                                        </Text>
+                                      </View>
+                                      {isCurrent && (
+                                        <Text
+                                          style={{
+                                            color: isFocused
+                                              ? palette.toolbarActiveText
+                                              : resolvedAccent,
+                                            fontSize: 12,
+                                            fontWeight: '700',
+                                          }}
+                                        >
+                                          ✓
+                                        </Text>
+                                      )}
+                                    </TouchableOpacity>
+                                  );
+                                })}
+                              </ScrollView>
+                            </View>
+                          );
+                        })()}
 
-                {activePopover === 'csvModal' && (
-                  <View style={{ width: 320, maxHeight: 360 }}>
-                    <View style={styles.popoverHeaderRow}>
-                      <Text style={[styles.popoverTitle, { color: palette.cellText }]}>
-                        CSV Export ({activeSheet.name})
-                      </Text>
-                      <TouchableOpacity onPress={() => setActivePopover('none')}>
-                        <Text style={{ color: resolvedAccent, fontWeight: '700' }}>Close</Text>
-                      </TouchableOpacity>
-                    </View>
-                    <ScrollView
-                      style={[
-                        styles.csvPreviewBox,
-                        { backgroundColor: palette.inputBg, borderColor: palette.border },
-                      ]}
-                    >
-                      <Text selectable style={{ color: palette.cellText, fontSize: 12 }}>
-                        {csvExportText || '(Empty sheet)'}
-                      </Text>
-                    </ScrollView>
-                  </View>
-                )}
+                      {activePopover === 'borders' &&
+                        (() => {
+                          const swatchOffset = BORDER_PRESETS.length;
+                          const clearAction = () => {
+                            applyBorderToSelection('none');
+                            setActivePopover('none');
+                            focusGridContainer();
+                          };
+                          menuControllerRef.current = {
+                            cols: 5,
+                            actions: [
+                              ...BORDER_PRESETS.map((p) => () => {
+                                applyBorderToSelection(p.type);
+                                setActivePopover('none');
+                                focusGridContainer();
+                              }),
+                              ...BORDER_SWATCHES.map((hex) => () => {
+                                setSelectedBorderColor(hex);
+                              }),
+                              clearAction,
+                            ],
+                            close: closePopover,
+                          };
+                          const clearBtnIdx = swatchOffset + BORDER_SWATCHES.length;
+                          return (
+                            <View style={{ width: 276 }}>
+                              <View style={styles.popoverHeaderRow}>
+                                <Text
+                                  style={[
+                                    styles.popoverTitle,
+                                    { color: palette.cellText, marginBottom: 0 },
+                                  ]}
+                                >
+                                  Cell Borders
+                                </Text>
+                                <TouchableOpacity
+                                  onPress={clearAction}
+                                  {...(Platform.OS === 'web'
+                                    ? ({ onMouseEnter: () => setMenuFocusIdx(clearBtnIdx) } as any)
+                                    : {})}
+                                  style={
+                                    menuFocusIdx === clearBtnIdx
+                                      ? {
+                                          backgroundColor: palette.toolbarActiveBg,
+                                          paddingHorizontal: 6,
+                                          paddingVertical: 2,
+                                          borderRadius: 4,
+                                        }
+                                      : undefined
+                                  }
+                                >
+                                  <Text
+                                    style={{
+                                      color: resolvedAccent,
+                                      fontSize: 12,
+                                      fontWeight: '600',
+                                    }}
+                                  >
+                                    Clear
+                                  </Text>
+                                </TouchableOpacity>
+                              </View>
 
-                {activePopover === 'colStats' && colStats && (
-                  <View style={{ width: 260 }}>
-                    <View style={styles.popoverHeaderRow}>
-                      <Text style={[styles.popoverTitle, { color: palette.cellText, marginBottom: 0 }]}>
-                        Column {colStats.colLabel} Stats
-                      </Text>
-                      <TouchableOpacity onPress={() => setActivePopover('none')}>
-                        <Text style={{ color: resolvedAccent, fontWeight: '700' }}>Close</Text>
-                      </TouchableOpacity>
-                    </View>
-                    {[
-                      ['Total rows', String(colStats.totalRows)],
-                      ['Non-empty cells', String(colStats.nonEmptyCount)],
-                      ['Numeric values', String(colStats.numericCount)],
-                      ['Sum', colStats.numericCount > 0 ? String(colStats.sum) : '—'],
-                      ['Average', colStats.average !== null ? String(colStats.average) : '—'],
-                      ['Min', colStats.min !== null ? String(colStats.min) : '—'],
-                      ['Max', colStats.max !== null ? String(colStats.max) : '—'],
-                    ].map(([k, v]) => (
-                      <View
-                        key={k}
-                        style={[styles.statRow, { borderBottomColor: palette.border }]}
-                      >
-                        <Text style={{ color: palette.mutedText, fontSize: 12.5 }}>{k}</Text>
-                        <Text style={{ color: palette.cellText, fontSize: 12.5, fontWeight: '700' }}>
-                          {v}
-                        </Text>
-                      </View>
-                    ))}
-                  </View>
-                )}
-              </Pressable>
-              )}
-            </Pressable>
-          </Modal>
-        )}
+                              <ScrollView
+                                ref={menuScrollRef}
+                                style={{ maxHeight: 280 }}
+                                onLayout={(e) => {
+                                  menuScrollViewportHRef.current = e.nativeEvent.layout.height;
+                                }}
+                                onScroll={(e) => {
+                                  menuScrollOffsetRef.current = e.nativeEvent.contentOffset.y;
+                                }}
+                                scrollEventThrottle={16}
+                                showsVerticalScrollIndicator={true}
+                              >
+                                <View style={styles.bordersGrid}>
+                                  {BORDER_PRESETS.map((preset, idx) => {
+                                    const isSelectedPreset = activeFormat.border === preset.type;
+                                    const isFocused = menuFocusIdx === idx;
+                                    return (
+                                      <TouchableOpacity
+                                        key={preset.type}
+                                        onPress={() => {
+                                          applyBorderToSelection(preset.type);
+                                          setActivePopover('none');
+                                          focusGridContainer();
+                                        }}
+                                        onLayout={(e) => {
+                                          menuItemPosRef.current[idx] = {
+                                            y: e.nativeEvent.layout.y,
+                                            h: e.nativeEvent.layout.height,
+                                          };
+                                        }}
+                                        {...(Platform.OS === 'web'
+                                          ? ({ onMouseEnter: () => setMenuFocusIdx(idx) } as any)
+                                          : {})}
+                                        style={[
+                                          styles.borderPresetBtn,
+                                          {
+                                            backgroundColor:
+                                              isFocused || isSelectedPreset
+                                                ? palette.toolbarActiveBg
+                                                : palette.toolbarBtnBg,
+                                            borderColor:
+                                              isFocused || isSelectedPreset
+                                                ? resolvedAccent
+                                                : palette.toolbarBorder,
+                                          },
+                                        ]}
+                                      >
+                                        <BorderDiagramIcon
+                                          type={preset.type}
+                                          color={
+                                            isFocused || isSelectedPreset
+                                              ? palette.toolbarActiveText
+                                              : selectedBorderColor || palette.cellText
+                                          }
+                                          faintColor={palette.toolbarDivider}
+                                        />
+                                        <Text
+                                          numberOfLines={1}
+                                          style={[
+                                            styles.borderPresetLabel,
+                                            {
+                                              color:
+                                                isFocused || isSelectedPreset
+                                                  ? palette.toolbarActiveText
+                                                  : palette.mutedText,
+                                            },
+                                          ]}
+                                        >
+                                          {preset.label}
+                                        </Text>
+                                      </TouchableOpacity>
+                                    );
+                                  })}
+                                </View>
+
+                                <View
+                                  style={[
+                                    styles.contextDivider,
+                                    { backgroundColor: palette.border, marginVertical: 10 },
+                                  ]}
+                                />
+
+                                <View style={styles.popoverHeaderRow}>
+                                  <Text
+                                    style={{
+                                      color: palette.mutedText,
+                                      fontSize: 11.5,
+                                      fontWeight: '600',
+                                    }}
+                                  >
+                                    Border color
+                                  </Text>
+                                  {selectedBorderColor && (
+                                    <TouchableOpacity onPress={() => setSelectedBorderColor(null)}>
+                                      <Text
+                                        style={{
+                                          color: resolvedAccent,
+                                          fontSize: 11.5,
+                                          fontWeight: '600',
+                                        }}
+                                      >
+                                        Default
+                                      </Text>
+                                    </TouchableOpacity>
+                                  )}
+                                </View>
+                                <View
+                                  style={styles.paletteGrid}
+                                  onLayout={(e) => {
+                                    menuSubGridYRef.current = e.nativeEvent.layout.y;
+                                  }}
+                                >
+                                  {BORDER_SWATCHES.map((hex, sIdx) => {
+                                    const idx = swatchOffset + sIdx;
+                                    const isFocused = menuFocusIdx === idx;
+                                    const activeSwatch =
+                                      (selectedBorderColor || palette.cellText) === hex;
+                                    return (
+                                      <TouchableOpacity
+                                        key={hex}
+                                        onPress={() => setSelectedBorderColor(hex)}
+                                        onLayout={(e) => {
+                                          menuItemPosRef.current[idx] = {
+                                            y: menuSubGridYRef.current + e.nativeEvent.layout.y,
+                                            h: e.nativeEvent.layout.height,
+                                          };
+                                        }}
+                                        {...(Platform.OS === 'web'
+                                          ? ({ onMouseEnter: () => setMenuFocusIdx(idx) } as any)
+                                          : {})}
+                                        style={[
+                                          styles.colorSwatch,
+                                          {
+                                            backgroundColor: hex,
+                                            borderColor:
+                                              isFocused || activeSwatch
+                                                ? resolvedAccent
+                                                : palette.border,
+                                            borderWidth: isFocused ? 2.5 : activeSwatch ? 2 : 0.5,
+                                          },
+                                        ]}
+                                      />
+                                    );
+                                  })}
+                                </View>
+                              </ScrollView>
+                            </View>
+                          );
+                        })()}
+
+                      {activePopover === 'csvModal' &&
+                        (() => {
+                          menuControllerRef.current = {
+                            cols: 1,
+                            actions: [],
+                            close: closePopover,
+                          };
+                          return (
+                            <View style={{ width: 320, maxHeight: 360 }}>
+                              <View style={styles.popoverHeaderRow}>
+                                <Text style={[styles.popoverTitle, { color: palette.cellText }]}>
+                                  CSV Export ({activeSheet.name})
+                                </Text>
+                                <TouchableOpacity onPress={closePopover}>
+                                  <Text style={{ color: resolvedAccent, fontWeight: '700' }}>
+                                    Close
+                                  </Text>
+                                </TouchableOpacity>
+                              </View>
+                              <ScrollView
+                                ref={menuScrollRef}
+                                onScroll={(e) => {
+                                  menuScrollOffsetRef.current = e.nativeEvent.contentOffset.y;
+                                }}
+                                scrollEventThrottle={16}
+                                style={[
+                                  styles.csvPreviewBox,
+                                  { backgroundColor: palette.inputBg, borderColor: palette.border },
+                                ]}
+                              >
+                                <Text selectable style={{ color: palette.cellText, fontSize: 12 }}>
+                                  {csvExportText || '(Empty sheet)'}
+                                </Text>
+                              </ScrollView>
+                            </View>
+                          );
+                        })()}
+
+                      {activePopover === 'colStats' &&
+                        colStats &&
+                        (() => {
+                          menuControllerRef.current = {
+                            cols: 1,
+                            actions: [],
+                            close: closePopover,
+                          };
+                          return (
+                            <View style={{ width: 260 }}>
+                              <View style={styles.popoverHeaderRow}>
+                                <Text
+                                  style={[
+                                    styles.popoverTitle,
+                                    { color: palette.cellText, marginBottom: 0 },
+                                  ]}
+                                >
+                                  Column {colStats.colLabel} Stats
+                                </Text>
+                                <TouchableOpacity onPress={closePopover}>
+                                  <Text style={{ color: resolvedAccent, fontWeight: '700' }}>
+                                    Close
+                                  </Text>
+                                </TouchableOpacity>
+                              </View>
+                              {[
+                                ['Total rows', String(colStats.totalRows)],
+                                ['Non-empty cells', String(colStats.nonEmptyCount)],
+                                ['Numeric values', String(colStats.numericCount)],
+                                ['Sum', colStats.numericCount > 0 ? String(colStats.sum) : '—'],
+                                [
+                                  'Average',
+                                  colStats.average !== null ? String(colStats.average) : '—',
+                                ],
+                                ['Min', colStats.min !== null ? String(colStats.min) : '—'],
+                                ['Max', colStats.max !== null ? String(colStats.max) : '—'],
+                              ].map(([k, v]) => (
+                                <View
+                                  key={k}
+                                  style={[styles.statRow, { borderBottomColor: palette.border }]}
+                                >
+                                  <Text style={{ color: palette.mutedText, fontSize: 12.5 }}>{k}</Text>
+                                  <Text
+                                    style={{
+                                      color: palette.cellText,
+                                      fontSize: 12.5,
+                                      fontWeight: '700',
+                                    }}
+                                  >
+                                    {v}
+                                  </Text>
+                                </View>
+                              ))}
+                            </View>
+                          );
+                        })()}
+                    </Pressable>
+                  )}
+                </Pressable>
+              </Modal>
+            );
+          })()}
 
         {/* Context Menu / Column Dropdown Menu (Positioned at mouse on Web, touch sheet on Mobile) */}
         {contextMenu && (
@@ -5299,6 +6301,27 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                   );
                 }
 
+                const ctxActions: Array<() => void> = [];
+                const itemNavIndexByRawIdx: Record<number, number> = {};
+                menuItems.forEach((entry, rawIdx) => {
+                  if (entry.type === 'item') {
+                    itemNavIndexByRawIdx[rawIdx] = ctxActions.length;
+                    ctxActions.push(() => {
+                      setContextMenu(null);
+                      entry.onSelect();
+                      focusGridContainer();
+                    });
+                  }
+                });
+                menuControllerRef.current = {
+                  cols: 1,
+                  actions: ctxActions,
+                  close: () => {
+                    setContextMenu(null);
+                    focusGridContainer();
+                  },
+                };
+
                 const winW = Platform.OS === 'web' ? ((globalThis as any).window?.innerWidth || 1000) : 380;
                 const winH = Platform.OS === 'web' ? ((globalThis as any).window?.innerHeight || 720) : 700;
                 const estHeight = Math.min(480, menuItems.length * 36 + 24);
@@ -5320,17 +6343,34 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                           left: posX,
                           top: posY,
                           maxHeight: Math.max(240, winH - 24),
+                          outlineStyle: 'none',
+                          outlineWidth: 0,
                         } as any),
                     ]}
                   >
-                    <ScrollView showsVerticalScrollIndicator={false}>
-                      {menuItems.map((entry, idx) =>
-                        entry.type === 'divider' ? (
-                          <View
-                            key={`div-${idx}`}
-                            style={[styles.contextDivider, { backgroundColor: palette.border }]}
-                          />
-                        ) : (
+                    <ScrollView
+                      ref={menuScrollRef}
+                      onLayout={(e) => {
+                        menuScrollViewportHRef.current = e.nativeEvent.layout.height;
+                      }}
+                      onScroll={(e) => {
+                        menuScrollOffsetRef.current = e.nativeEvent.contentOffset.y;
+                      }}
+                      scrollEventThrottle={16}
+                      showsVerticalScrollIndicator={true}
+                    >
+                      {menuItems.map((entry, idx) => {
+                        if (entry.type === 'divider') {
+                          return (
+                            <View
+                              key={`div-${idx}`}
+                              style={[styles.contextDivider, { backgroundColor: palette.border }]}
+                            />
+                          );
+                        }
+                        const navIdx = itemNavIndexByRawIdx[idx];
+                        const isFocused = navIdx !== undefined && menuFocusIdx === navIdx;
+                        return (
                           <TouchableOpacity
                             key={`item-${idx}`}
                             onPress={() => {
@@ -5338,14 +6378,34 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                               entry.onSelect();
                               focusGridContainer();
                             }}
-                            style={styles.contextMenuItem}
+                            onLayout={(e) => {
+                              if (navIdx !== undefined) {
+                                menuItemPosRef.current[navIdx] = {
+                                  y: e.nativeEvent.layout.y,
+                                  h: e.nativeEvent.layout.height,
+                                };
+                              }
+                            }}
+                            {...(Platform.OS === 'web' && navIdx !== undefined
+                              ? ({ onMouseEnter: () => setMenuFocusIdx(navIdx) } as any)
+                              : {})}
+                            style={[
+                              styles.contextMenuItem,
+                              isFocused && { backgroundColor: palette.toolbarActiveBg },
+                            ]}
                             activeOpacity={0.65}
                           >
                             <View style={styles.contextMenuLeft}>
                               <Text
                                 style={[
                                   styles.contextMenuIcon,
-                                  { color: entry.danger ? '#ef4444' : palette.mutedText },
+                                  {
+                                    color: entry.danger
+                                      ? '#ef4444'
+                                      : isFocused
+                                        ? palette.toolbarActiveText
+                                        : palette.mutedText,
+                                  },
                                 ]}
                               >
                                 {entry.icon}
@@ -5353,7 +6413,13 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                               <Text
                                 style={[
                                   styles.contextMenuLabel,
-                                  { color: entry.danger ? '#ef4444' : palette.cellText },
+                                  {
+                                    color: entry.danger
+                                      ? '#ef4444'
+                                      : isFocused
+                                        ? palette.toolbarActiveText
+                                        : palette.cellText,
+                                  },
                                 ]}
                               >
                                 {entry.label}
@@ -5363,15 +6429,19 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                               <Text
                                 style={[
                                   styles.contextMenuShortcut,
-                                  { color: palette.mutedText },
+                                  {
+                                    color: isFocused
+                                      ? palette.toolbarActiveText
+                                      : palette.mutedText,
+                                  },
                                 ]}
                               >
                                 {entry.shortcut}
                               </Text>
                             ) : null}
                           </TouchableOpacity>
-                        )
-                      )}
+                        );
+                      })}
                     </ScrollView>
                   </Pressable>
                 );
@@ -5730,6 +6800,21 @@ const styles = StyleSheet.create({
   horizontalScroll: {
     flex: 1,
   },
+  touchSelectingPill: {
+    position: 'absolute',
+    top: 8,
+    right: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 14,
+    borderWidth: 1,
+    zIndex: 50,
+    elevation: 6,
+  },
+  touchSelectingPillText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
   colHeaderCell: {
     borderRightWidth: 1,
     borderBottomWidth: 1,
@@ -5825,8 +6910,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     paddingHorizontal: 10,
-    paddingTop: 7,
-    paddingBottom: Platform.OS === 'ios' ? 10 : 16,
+    paddingTop: 8,
+    paddingBottom: Platform.OS === 'android' ? 24 : Platform.OS === 'ios' ? 14 : 10,
   },
   sheetIconBtnCompact: {
     width: 36,
@@ -5973,6 +7058,19 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 9,
     borderRadius: 6,
+  },
+  sheetListRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  sheetListLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flex: 1,
+    minWidth: 0,
   },
   popoverRowText: {
     fontSize: 13,
