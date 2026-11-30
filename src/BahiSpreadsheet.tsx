@@ -233,7 +233,7 @@ function isPointerOnSelectionEdge(
   const h = rect.height;
   // Avoid bottom-right fill handle corner
   if (x >= w - 9 && y >= h - 9) return false;
-  const threshold = 5;
+  const threshold = 3.5;
   const hasTop = isSelected || (rangeEdgeMask & EDGE_TOP) !== 0;
   const hasBottom = isSelected || (rangeEdgeMask & EDGE_BOTTOM) !== 0;
   const hasLeft = isSelected || (rangeEdgeMask & EDGE_LEFT) !== 0;
@@ -642,14 +642,14 @@ const GridCell = memo(
             zIndex: 20,
           },
           isSelected && isMultiRange && {
-            borderTopColor: palette.selectionBorder,
-            borderBottomColor: palette.selectionBorder,
-            borderLeftColor: palette.selectionBorder,
-            borderRightColor: palette.selectionBorder,
-            borderTopWidth: edgeTop ? 2 : 1.5,
-            borderBottomWidth: edgeBottom ? 2 : 1.5,
-            borderLeftWidth: edgeLeft ? 2 : 1.5,
-            borderRightWidth: edgeRight ? 2 : 1.5,
+            borderTopColor: edgeTop ? palette.selectionBorder : palette.gridBorder,
+            borderBottomColor: edgeBottom ? palette.selectionBorder : palette.gridBorder,
+            borderLeftColor: edgeLeft ? palette.selectionBorder : palette.gridBorder,
+            borderRightColor: edgeRight ? palette.selectionBorder : palette.gridBorder,
+            borderTopWidth: edgeTop ? 2 : 0,
+            borderBottomWidth: edgeBottom ? 2 : 0.5,
+            borderLeftWidth: edgeLeft ? 2 : 0,
+            borderRightWidth: edgeRight ? 2 : 0.5,
             zIndex: 15,
           },
           isRangeCorner && {
@@ -3718,21 +3718,6 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 ref={flatListRef}
                 data={rowIndices}
                 keyExtractor={(item) => String(item)}
-                CellRendererComponent={({ item, style: cellStyle, children, ...props }: any) => {
-                  const isActiveRow =
-                    item === selectionBounds?.maxRow || item === selectedParsed?.row;
-                  return (
-                    <View
-                      {...props}
-                      style={[
-                        cellStyle,
-                        { zIndex: isActiveRow ? 20 : 1, overflow: 'visible' },
-                      ]}
-                    >
-                      {children}
-                    </View>
-                  );
-                }}
                 renderItem={renderGridRow}
                 getItemLayout={getRowLayout}
                 initialNumToRender={24}
@@ -4940,11 +4925,11 @@ const styles = StyleSheet.create({
   },
   fillHandle: {
     position: 'absolute',
-    right: -4.5,
-    bottom: -4.5,
-    width: 9,
-    height: 9,
-    borderRadius: 4.5,
+    right: -3,
+    bottom: -2,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
     borderWidth: 1.5,
     zIndex: 30,
   },
