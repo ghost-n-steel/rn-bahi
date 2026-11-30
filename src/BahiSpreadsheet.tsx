@@ -268,6 +268,7 @@ interface ColHeaderCellProps {
   width: number;
   height: number;
   isActive: boolean;
+  isPrimaryCol: boolean;
   palette: PaletteTheme;
   onPressCol: (col: string) => void;
   onOpenColMenu: (col: string, colIndex: number, clientX: number, clientY: number) => void;
@@ -280,12 +281,13 @@ const ColHeaderCell = memo(
     width,
     height,
     isActive,
+    isPrimaryCol,
     palette,
     onPressCol,
     onOpenColMenu,
   }: ColHeaderCellProps) => {
     const [hovered, setHovered] = useState(false);
-    const showCaret = Platform.OS === 'web' ? hovered || isActive : isActive;
+    const showCaret = Platform.OS === 'web' ? hovered || isPrimaryCol : isPrimaryCol;
 
     const webProps: any =
       Platform.OS === 'web'
@@ -478,6 +480,7 @@ interface GridCellProps {
   rawText: string;
   cellFormat?: CellFormat;
   isSelected: boolean;
+  isMultiRange: boolean;
   isRangeCorner: boolean;
   isInRange: boolean;
   rangeEdgeMask: number;
@@ -504,6 +507,7 @@ const GridCell = memo(
     rawText,
     cellFormat,
     isSelected,
+    isMultiRange,
     isRangeCorner,
     isInRange,
     rangeEdgeMask,
@@ -627,15 +631,30 @@ const GridCell = memo(
             borderBottomColor: edgeBottom ? palette.selectionBorder : palette.gridBorder,
             borderLeftColor: edgeLeft ? palette.selectionBorder : palette.gridBorder,
             borderRightColor: edgeRight ? palette.selectionBorder : palette.gridBorder,
-            borderTopWidth: edgeTop ? 1.5 : 0.5,
-            borderBottomWidth: edgeBottom ? 1.5 : 0.5,
-            borderLeftWidth: edgeLeft ? 1.5 : 0.5,
-            borderRightWidth: edgeRight ? 1.5 : 0.5,
+            borderTopWidth: edgeTop ? 2 : 0,
+            borderBottomWidth: edgeBottom ? 2 : 0.5,
+            borderLeftWidth: edgeLeft ? 2 : 0,
+            borderRightWidth: edgeRight ? 2 : 0.5,
           },
-          isSelected && {
+          isSelected && !isMultiRange && {
             borderColor: palette.selectionBorder,
             borderWidth: 2,
-            zIndex: 10,
+            zIndex: 20,
+          },
+          isSelected && isMultiRange && {
+            borderTopColor: palette.selectionBorder,
+            borderBottomColor: palette.selectionBorder,
+            borderLeftColor: palette.selectionBorder,
+            borderRightColor: palette.selectionBorder,
+            borderTopWidth: edgeTop ? 2 : 1.5,
+            borderBottomWidth: edgeBottom ? 2 : 1.5,
+            borderLeftWidth: edgeLeft ? 2 : 1.5,
+            borderRightWidth: edgeRight ? 2 : 1.5,
+            zIndex: 15,
+          },
+          isRangeCorner && {
+            zIndex: 25,
+            overflow: 'visible',
           },
           isDropTarget && {
             borderColor: palette.emeraldAccent,
@@ -743,6 +762,7 @@ interface GridRowProps {
   computedValues: Record<string, string>;
   formats: CellFormatMap;
   selectedCol: number;
+  isMultiRange: boolean;
   rangeCornerCol: number;
   editingCol: number;
   editingText: string;
@@ -774,6 +794,7 @@ const GridRow = memo(
     computedValues,
     formats,
     selectedCol,
+    isMultiRange,
     rangeCornerCol,
     editingCol,
     editingText,
@@ -793,6 +814,7 @@ const GridRow = memo(
     onBlurInline,
   }: GridRowProps) => {
     const rowInRange = rangeMinCol !== -1;
+
     const leftSpacerWidth = visibleColStart * cellWidth;
     const slicedCols = colLetters.slice(visibleColStart, visibleColEnd + 1);
 
@@ -829,7 +851,8 @@ const GridRow = memo(
               rawText={rawVal}
               cellFormat={fmt}
               isSelected={isSelected}
-              isRangeCorner={isSelected || rangeCornerCol === colIdx}
+              isMultiRange={isMultiRange}
+              isRangeCorner={rangeCornerCol === colIdx}
               isInRange={isInRange}
               rangeEdgeMask={rangeEdgeMask}
               isDropTarget={isDropTarget}
@@ -2733,6 +2756,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       ({ item: rowNum }: { item: number }) => {
         const selectedCol =
           selectedParsed && selectedParsed.row === rowNum ? selectedParsed.colIndex : -1;
+        const isMultiRange =
+          selectionBounds !== null &&
+          (selectionBounds.maxCol > selectionBounds.minCol ||
+            selectionBounds.maxRow > selectionBounds.minRow);
         const rangeCornerCol =
           selectionBounds && selectionBounds.maxRow === rowNum ? selectionBounds.maxCol : -1;
         const inDrop =
@@ -2766,6 +2793,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             computedValues={computedValues}
             formats={formats}
             selectedCol={selectedCol}
+            isMultiRange={isMultiRange}
             rangeCornerCol={rangeCornerCol}
             editingCol={editingCol}
             editingText={rowEditingText}
@@ -3677,6 +3705,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                         colIdx >= selectionBounds.minCol &&
                         colIdx <= selectionBounds.maxCol
                       }
+                      isPrimaryCol={selectedParsed?.colIndex === colIdx}
                       palette={palette}
                       onPressCol={handlePressColHeader}
                       onOpenColMenu={handleOpenColMenu}
@@ -3689,6 +3718,21 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 ref={flatListRef}
                 data={rowIndices}
                 keyExtractor={(item) => String(item)}
+                CellRendererComponent={({ item, style: cellStyle, children, ...props }: any) => {
+                  const isActiveRow =
+                    item === selectionBounds?.maxRow || item === selectedParsed?.row;
+                  return (
+                    <View
+                      {...props}
+                      style={[
+                        cellStyle,
+                        { zIndex: isActiveRow ? 20 : 1, overflow: 'visible' },
+                      ]}
+                    >
+                      {children}
+                    </View>
+                  );
+                }}
                 renderItem={renderGridRow}
                 getItemLayout={getRowLayout}
                 initialNumToRender={24}
@@ -4896,11 +4940,13 @@ const styles = StyleSheet.create({
   },
   fillHandle: {
     position: 'absolute',
-    right: -4,
-    bottom: -4,
-    width: 8,
-    height: 8,
-    borderWidth: 1,
+    right: -4.5,
+    bottom: -4.5,
+    width: 9,
+    height: 9,
+    borderRadius: 4.5,
+    borderWidth: 1.5,
+    zIndex: 30,
   },
   sheetBar: {
     height: 46,
