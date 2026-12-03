@@ -1,0 +1,93 @@
+import { CellFormatMap, CellGrid } from './types';
+export interface RangeBounds {
+    minCol: number;
+    maxCol: number;
+    minRow: number;
+    maxRow: number;
+}
+export interface ClipboardPayload {
+    rows: number;
+    cols: number;
+    rawValues: string[][];
+    computedValues: string[][];
+    formats: (CellFormatMap[string] | undefined)[][];
+    isCut?: boolean;
+    sourceBounds?: RangeBounds;
+}
+export interface ColumnStats {
+    colLabel: string;
+    totalRows: number;
+    nonEmptyCount: number;
+    numericCount: number;
+    sum: number;
+    average: number | null;
+    min: number | null;
+    max: number | null;
+}
+/**
+ * Shifts cell references inside a formula when rows or columns are inserted/deleted.
+ */
+export declare function shiftFormulaReferences(formula: string, axis: 'row' | 'col', atIndex: number, // 1-based for row, 0-based for col
+delta: number): string;
+export declare function insertRowsInGrid(data: CellGrid, formats: CellFormatMap, totalRows: number, atRow1Based: number, count: number): {
+    data: CellGrid;
+    formats: CellFormatMap;
+    rowCount: number;
+};
+export declare function deleteRowsInGrid(data: CellGrid, formats: CellFormatMap, totalRows: number, startRow1Based: number, count: number): {
+    data: CellGrid;
+    formats: CellFormatMap;
+    rowCount: number;
+};
+export declare function insertColsInGrid(data: CellGrid, formats: CellFormatMap, totalCols: number, atCol0Based: number, count: number): {
+    data: CellGrid;
+    formats: CellFormatMap;
+    colCount: number;
+};
+export declare function deleteColsInGrid(data: CellGrid, formats: CellFormatMap, totalCols: number, startCol0Based: number, count: number): {
+    data: CellGrid;
+    formats: CellFormatMap;
+    colCount: number;
+};
+/**
+ * Excel-style Move Cell / Range: moves values and formatting from `sourceBounds`
+ * to `(destCol0Based, destRow1Based)` cleanly, expanding grid bounds if needed.
+ */
+export declare function moveRangeInGrid(data: CellGrid, formats: CellFormatMap, sourceBounds: RangeBounds, destCol0Based: number, destRow1Based: number, totalRows: number, totalCols: number): {
+    data: CellGrid;
+    formats: CellFormatMap;
+    rowCount: number;
+    colCount: number;
+    newSelectedCell: string;
+    newSelectionEnd?: string;
+};
+/**
+ * Excel-style Move Row(s): moves contiguous block `[startRow .. startRow+count-1]`
+ * so that its new starting row becomes `destStartRow` (1-based).
+ */
+export declare function moveRowsInGrid(data: CellGrid, formats: CellFormatMap, totalRows: number, startRow1Based: number, count: number, destStartRow1Based: number): {
+    data: CellGrid;
+    formats: CellFormatMap;
+    newStartRow: number;
+};
+/**
+ * Excel-style Move Column(s): moves contiguous block `[startCol .. startCol+count-1]`
+ * so that its new starting column becomes `destStartCol` (0-based).
+ */
+export declare function moveColsInGrid(data: CellGrid, formats: CellFormatMap, totalCols: number, startCol0Based: number, count: number, destStartCol0Based: number): {
+    data: CellGrid;
+    formats: CellFormatMap;
+    newStartCol: number;
+};
+/**
+ * Sorts populated rows of the sheet by a target column (A->Z or Z->A), keeping empty rows at bottom.
+ * Uses sparse indexing so sorting even a 1,000x1,000 sheet stays instant.
+ */
+export declare function sortSheetByColumn(data: CellGrid, formats: CellFormatMap, sortCol0Based: number, direction: 'asc' | 'desc', computedValues: Record<string, string>): {
+    data: CellGrid;
+    formats: CellFormatMap;
+};
+export declare function buildClipboardPayload(bounds: RangeBounds, data: CellGrid, computedValues: Record<string, string>, formats: CellFormatMap, isCut?: boolean): ClipboardPayload | null;
+export declare function payloadToTSV(payload: ClipboardPayload): string;
+export declare function parseTSVToGrid(text: string): string[][];
+export declare function computeColumnStats(data: CellGrid, computedValues: Record<string, string>, col0Based: number, totalRows: number): ColumnStats;
