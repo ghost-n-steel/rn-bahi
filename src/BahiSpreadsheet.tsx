@@ -1097,8 +1097,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       persistKey = 'rn-bahi-workbook-v1',
       style,
       readOnly = false,
-      theme = 'light',
-      isDark = false,
+      theme,
+      isDark,
     }: BahiSpreadsheetProps,
     ref: React.Ref<BahiSpreadsheetRef>
   ) => {
@@ -1155,8 +1155,9 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
     // Sync if parent explicitly changes theme/isDark props
     useEffect(() => {
-      if (isDark) setThemeMode('dark');
-    }, [isDark]);
+      if (isDark === undefined && theme === undefined) return;
+      setThemeMode(isDark || theme === 'dark' ? 'dark' : 'light');
+    }, [isDark, theme]);
 
     const darkMode = themeMode === 'dark';
     const resolvedAccent = accentColor || (darkMode ? '#6366f1' : '#4f46e5');
