@@ -11,21 +11,12 @@
 </p>
 
 <p align="center">
-  <a href="#showcase">Showcase</a> ·
   <a href="#features">Features</a> ·
   <a href="#installation">Installation</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#import--export">Import &amp; Export</a> ·
   <a href="#controls">Controls</a> ·
   <a href="#api">API</a>
-</p>
-
----
-
-## Showcase
-
-<p align="center">
-  <img src="docs/spreadsheet-demo.svg" alt="rn-bahi interactive column resize, import dialog, and mobile touch showcase" width="100%" />
 </p>
 
 ---
