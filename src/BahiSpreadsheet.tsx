@@ -1327,6 +1327,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
     // Vicharhub-style collapsible Formulas Help banner & quick row adder
     const [showFormulasHelp, setShowFormulasHelp] = useState<boolean>(false);
+    const [hoveredFormulaName, setHoveredFormulaName] = useState<string | null>(null);
     const [rowsToAddText, setRowsToAddText] = useState<string>('10');
 
     // Popover / Menu states
@@ -2109,9 +2110,13 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       const viewH = menuScrollViewportHRef.current || 260;
       const curY = menuScrollOffsetRef.current;
       if (info.y < curY) {
-        scroller.scrollTo({ y: Math.max(0, info.y - 6), animated: false });
+        const nextY = Math.max(0, info.y - 6);
+        menuScrollOffsetRef.current = nextY;
+        scroller.scrollTo({ y: nextY, animated: false });
       } else if (info.y + info.h > curY + viewH) {
-        scroller.scrollTo({ y: Math.max(0, info.y + info.h - viewH + 6), animated: false });
+        const nextY = Math.max(0, info.y + info.h - viewH + 6);
+        menuScrollOffsetRef.current = nextY;
+        scroller.scrollTo({ y: nextY, animated: false });
       }
     }, []);
 
@@ -2246,6 +2251,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         if (handled) {
           e.preventDefault();
           e.stopPropagation();
+          menuFocusIdxRef.current = next;
           setMenuFocusIdx(next);
           scrollMenuHighlightIntoView(next);
         }
@@ -5690,7 +5696,13 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               <Text style={[styles.formulasHelpTitle, { color: palette.helpTitle }]}>
                 ∑ Supported Formulas (tap any to insert)
               </Text>
-              <TouchableOpacity onPress={() => setShowFormulasHelp(false)} style={styles.helpCloseBtn}>
+              <TouchableOpacity
+                onPress={() => {
+                  setHoveredFormulaName(null);
+                  setShowFormulasHelp(false);
+                }}
+                style={styles.helpCloseBtn}
+              >
                 <Text style={{ color: palette.mutedText, fontSize: 15, fontWeight: '700' }}>✕</Text>
               </TouchableOpacity>
             </View>
@@ -5698,27 +5710,61 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               horizontal
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.formulasHelpScroll}
+              {...(Platform.OS === 'web'
+                ? ({ onMouseLeave: () => setHoveredFormulaName(null) } as any)
+                : {})}
             >
-              {FORMULA_CATALOG.map((item) => (
-                <TouchableOpacity
-                  key={item.name}
-                  onPress={() => handleInsertFunction(item.name)}
-                  style={[
-                    styles.formulaHelpChip,
-                    {
-                      backgroundColor: palette.toolbarBtnBg,
-                      borderColor: palette.helpBorder,
-                    },
-                  ]}
-                >
-                  <Text style={[styles.formulaHelpSig, { color: resolvedAccent }]}>
-                    ={item.signature}
-                  </Text>
-                  <Text style={[styles.formulaHelpDesc, { color: palette.mutedText }]}>
-                    {item.description}
-                  </Text>
-                </TouchableOpacity>
-              ))}
+              {FORMULA_CATALOG.map((item) => {
+                const isHovered = hoveredFormulaName === item.name;
+                return (
+                  <TouchableOpacity
+                    key={item.name}
+                    onPress={() => {
+                      setHoveredFormulaName(null);
+                      handleInsertFunction(item.name);
+                    }}
+                    {...(Platform.OS === 'web'
+                      ? ({
+                          onMouseEnter: () => setHoveredFormulaName(item.name),
+                          onMouseLeave: () =>
+                            setHoveredFormulaName((cur) => (cur === item.name ? null : cur)),
+                        } as any)
+                      : {})}
+                    style={[
+                      styles.formulaHelpChip,
+                      {
+                        backgroundColor: isHovered
+                          ? palette.toolbarActiveBg
+                          : palette.toolbarBtnBg,
+                        borderColor: isHovered ? resolvedAccent : palette.helpBorder,
+                      },
+                      Platform.OS === 'web' &&
+                        ({
+                          outlineStyle: 'none',
+                          outlineWidth: 0,
+                          cursor: 'pointer',
+                        } as any),
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.formulaHelpSig,
+                        { color: isHovered ? palette.toolbarActiveText : resolvedAccent },
+                      ]}
+                    >
+                      ={item.signature}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.formulaHelpDesc,
+                        { color: isHovered ? palette.toolbarActiveText : palette.mutedText },
+                      ]}
+                    >
+                      {item.description}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
             </ScrollView>
           </View>
         )}
@@ -7663,7 +7709,15 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                                 {options.map((opt, idx) => {
                                   const isFocused = menuFocusIdx === idx;
                                   return (
-                                    <View key={opt.key}>
+                                    <View
+                                      key={opt.key}
+                                      onLayout={(e) => {
+                                        menuItemPosRef.current[idx] = {
+                                          y: e.nativeEvent.layout.y,
+                                          h: e.nativeEvent.layout.height,
+                                        };
+                                      }}
+                                    >
                                       {opt.dividerBefore && (
                                         <View
                                           style={[
@@ -7674,12 +7728,6 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                                       )}
                                       <TouchableOpacity
                                         onPress={opt.onRun}
-                                        onLayout={(e) => {
-                                          menuItemPosRef.current[idx] = {
-                                            y: e.nativeEvent.layout.y,
-                                            h: e.nativeEvent.layout.height,
-                                          };
-                                        }}
                                         {...(Platform.OS === 'web'
                                           ? ({ onMouseEnter: () => setMenuFocusIdx(idx) } as any)
                                           : {})}
@@ -7688,6 +7736,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                                           isFocused && {
                                             backgroundColor: palette.toolbarActiveBg,
                                           },
+                                          Platform.OS === 'web' &&
+                                            ({ outlineStyle: 'none', outlineWidth: 0 } as any),
                                         ]}
                                       >
                                         <Text
