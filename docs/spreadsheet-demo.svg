@@ -1,11 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 340" width="880" height="340" role="img" aria-label="rn-bahi interactive feature demo">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 356" width="880" height="356" role="img" aria-label="rn-bahi animated feature showcase">
   <defs>
     <linearGradient id="demoBg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#09090b" />
       <stop offset="100%" stop-color="#11111a" />
     </linearGradient>
     <linearGradient id="rangeFill" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.24" />
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.25" />
       <stop offset="100%" stop-color="#10b981" stop-opacity="0.16" />
     </linearGradient>
   </defs>
@@ -15,152 +15,168 @@
     .panelSub { font: 500 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #a1a1aa; }
     .mono { font: 600 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #e4e4e7; }
     .hdr { font: 700 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #94a3b8; }
-    .menuItem { font: 600 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #e4e4e7; }
-    .menuHot { font: 700 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #c7d2fe; }
+    .menuItem { font: 600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #e4e4e7; }
+    .menuHot { font: 700 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #c7d2fe; }
     .kbd { font: 700 10px ui-monospace, monospace; fill: #a5b4fc; }
 
-    @keyframes expandRange {
-      0%, 15% { height: 28px; width: 72px; }
-      35%, 80% { height: 84px; width: 144px; }
-      95%, 100% { height: 28px; width: 72px; }
+    /* Panel 1: Column Resize + Range Select Animation */
+    @keyframes colResizeMove {
+      0%, 20% { transform: translateX(0px); }
+      45%, 78% { transform: translateX(26px); }
+      92%, 100% { transform: translateX(0px); }
     }
-    @keyframes handleSlide {
-      0%, 15% { transform: translate(0px, 0px); }
-      35%, 80% { transform: translate(72px, 56px); }
-      95%, 100% { transform: translate(0px, 0px); }
+    @keyframes colBWiden {
+      0%, 20% { width: 72px; }
+      45%, 78% { width: 98px; }
+      92%, 100% { width: 72px; }
     }
-    @keyframes menuStep {
+    @keyframes colCShift {
+      0%, 20% { transform: translateX(0px); }
+      45%, 78% { transform: translateX(26px); }
+      92%, 100% { transform: translateX(0px); }
+    }
+
+    /* Panel 2: Google Sheets Import Dropdown Glide */
+    @keyframes importGlide {
       0%, 24% { transform: translateY(0px); }
-      30%, 54% { transform: translateY(30px); }
-      60%, 84% { transform: translateY(60px); }
-      92%, 100% { transform: translateY(0px); }
+      34%, 58% { transform: translateY(24px); }
+      68%, 88% { transform: translateY(48px); }
+      95%, 100% { transform: translateY(0px); }
     }
+
+    /* Panel 3: Mobile Touch Hold & Slide Selection */
     @keyframes touchPulse {
-      0%, 100% { r: 8; opacity: 0.7; }
+      0%, 100% { r: 8; opacity: 0.75; }
       50% { r: 14; opacity: 0.2; }
     }
     @keyframes touchDrag {
       0%, 18% { transform: translate(0px, 0px); }
-      45%, 82% { transform: translate(62px, 52px); }
+      46%, 82% { transform: translate(62px, 50px); }
       96%, 100% { transform: translate(0px, 0px); }
     }
+    @keyframes touchBoxExpand {
+      0%, 18% { width: 64px; height: 26px; }
+      46%, 82% { width: 128px; height: 78px; }
+      96%, 100% { width: 64px; height: 26px; }
+    }
 
-    .range-rect { animation: expandRange 6s ease-in-out infinite; }
-    .range-dot { animation: handleSlide 6s ease-in-out infinite; }
-    .menu-cursor { animation: menuStep 5.5s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+    .col-resize-guide { animation: colResizeMove 6s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+    .col-b-cell { animation: colBWiden 6s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+    .col-c-col { animation: colCShift 6s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+    .import-cursor { animation: importGlide 5.6s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
     .touch-ring { animation: touchPulse 1.8s ease-in-out infinite; }
     .touch-pos { animation: touchDrag 5.8s ease-in-out infinite; }
+    .touch-box { animation: touchBoxExpand 5.8s ease-in-out infinite; }
   </style>
 
-  <rect width="880" height="340" rx="14" fill="url(#demoBg)" stroke="#27272a" stroke-width="1.2" />
+  <rect width="880" height="356" rx="14" fill="url(#demoBg)" stroke="#27272a" stroke-width="1.2" />
 
-  <!-- Top Simulated Ribbon -->
-  <rect x="16" y="14" width="848" height="34" rx="8" fill="#18181b" stroke="#27272a" stroke-width="1" />
-  <text x="28" y="35" class="mono" style="fill:#a5b4fc;">↶  ↷   |   <tspan font-weight="800">B</tspan>  <tspan font-style="italic">I</tspan>  S   |   $  %   |   ⊞ Borders   |   100% ▾   |   ↓ CSV   ∑ Formulas</text>
-  <rect x="814" y="21" width="38" height="20" rx="6" fill="#27272a" />
-  <text x="827" y="35" class="mono">☾</text>
+  <!-- Top Simulated Bahi Ribbon -->
+  <rect x="16" y="14" width="848" height="36" rx="8" fill="#18181b" stroke="#27272a" stroke-width="1" />
+  <text x="28" y="36" class="mono" style="fill:#a5b4fc;">↶  ↷   |   <tspan font-weight="800">B</tspan>  <tspan font-style="italic">I</tspan>  S   |   $  %   |   ⊞ Borders   |   100% ▾   |   ↑ Import   ↓ Export ▾   ∑ Formulas</text>
+  <rect x="814" y="22" width="38" height="20" rx="6" fill="#27272a" />
+  <text x="827" y="36" class="mono">☀</text>
 
-  <!-- CARD 1: Range Drag + Excel Move + Formula Eval -->
-  <g transform="translate(16, 62)">
-    <rect x="0" y="0" width="272" height="260" rx="11" fill="#111116" stroke="#27272a" stroke-width="1.2" />
-    <text x="14" y="24" class="panelTitle">1. Multi-Cell Select &amp; Move</text>
-    <text x="14" y="40" class="panelSub">Drag, Arrow Keys, Edge-Grab Move</text>
+  <!-- CARD 1: Column/Row Resize & Drag-Move -->
+  <g transform="translate(16, 64)">
+    <rect x="0" y="0" width="272" height="276" rx="11" fill="#111116" stroke="#27272a" stroke-width="1.2" />
+    <text x="14" y="24" class="panelTitle">1. Column Resize &amp; Move</text>
+    <text x="14" y="40" class="panelSub">Drag Edge to Resize · Grab Header to Reorder</text>
 
-    <g transform="translate(14, 54)">
-      <!-- Header Row -->
-      <rect x="0" y="0" width="28" height="22" fill="#18181b" stroke="#27272a" />
-      <text x="10" y="15" class="hdr">#</text>
-      <rect x="28" y="0" width="72" height="22" fill="#1e1b4b" stroke="#4f46e5" />
-      <text x="60" y="15" class="hdr" style="fill:#c7d2fe;">A</text>
-      <rect x="100" y="0" width="72" height="22" fill="#1e1b4b" stroke="#4f46e5" />
-      <text x="132" y="15" class="hdr" style="fill:#c7d2fe;">B</text>
-      <rect x="172" y="0" width="72" height="22" fill="#18181b" stroke="#27272a" />
-      <text x="204" y="15" class="hdr">C</text>
+    <g transform="translate(14, 56)" clip-path="inset(0 0 0 0)">
+      <!-- Row # Header -->
+      <rect x="0" y="0" width="26" height="24" fill="#18181b" stroke="#27272a" />
+      <text x="9" y="16" class="hdr">#</text>
+      <rect x="26" y="0" width="60" height="24" fill="#18181b" stroke="#27272a" />
+      <text x="52" y="16" class="hdr">A</text>
 
-      <!-- Rows 1..4 -->
-      <rect x="0" y="22" width="28" height="28" fill="#18181b" stroke="#27272a" /><text x="10" y="40" class="hdr">1</text>
-      <rect x="28" y="22" width="72" height="28" fill="#09090b" stroke="#27272a" /><text x="36" y="40" class="mono">Item</text>
-      <rect x="100" y="22" width="72" height="28" fill="#09090b" stroke="#27272a" /><text x="112" y="40" class="mono">Amount</text>
-      <rect x="172" y="22" width="72" height="28" fill="#09090b" stroke="#27272a" /><text x="184" y="40" class="hdr">Tax 5%</text>
+      <!-- Animated Widening Column B -->
+      <rect x="86" y="0" width="72" height="24" fill="#1e1b4b" stroke="#6366f1" class="col-b-cell" />
+      <text x="112" y="16" class="hdr" style="fill:#c7d2fe;">B ▾</text>
 
-      <rect x="0" y="50" width="28" height="28" fill="#18181b" stroke="#27272a" /><text x="10" y="68" class="hdr">2</text>
-      <rect x="28" y="50" width="72" height="28" fill="#09090b" stroke="#27272a" /><text x="36" y="68" class="mono">Paper</text>
-      <rect x="100" y="50" width="72" height="28" fill="#09090b" stroke="#27272a" /><text x="128" y="68" class="mono">450</text>
-      <rect x="172" y="50" width="72" height="28" fill="#09090b" stroke="#27272a" /><text x="196" y="68" class="mono" style="fill:#34d399;">22.5</text>
+      <!-- Shifting Column C -->
+      <g class="col-c-col">
+        <rect x="158" y="0" width="84" height="24" fill="#18181b" stroke="#27272a" />
+        <text x="188" y="16" class="hdr">C</text>
+        <rect x="158" y="24" width="84" height="28" fill="#09090b" stroke="#27272a" /><text x="168" y="42" class="hdr">Status</text>
+        <rect x="158" y="52" width="84" height="28" fill="#09090b" stroke="#27272a" /><text x="168" y="70" class="mono" style="fill:#34d399;">Paid</text>
+        <rect x="158" y="80" width="84" height="28" fill="#09090b" stroke="#27272a" /><text x="168" y="98" class="mono" style="fill:#34d399;">Paid</text>
+        <rect x="158" y="108" width="84" height="28" fill="#09090b" stroke="#27272a" /><text x="168" y="126" class="mono" style="fill:#a5b4fc;">Review</text>
+      </g>
 
-      <rect x="0" y="78" width="28" height="28" fill="#18181b" stroke="#27272a" /><text x="10" y="96" class="hdr">3</text>
-      <rect x="28" y="78" width="72" height="28" fill="#09090b" stroke="#27272a" /><text x="36" y="96" class="mono">Ink</text>
-      <rect x="100" y="78" width="72" height="28" fill="#09090b" stroke="#27272a" /><text x="128" y="96" class="mono">950</text>
-      <rect x="172" y="78" width="72" height="28" fill="#09090b" stroke="#27272a" /><text x="196" y="96" class="mono" style="fill:#34d399;">47.5</text>
+      <!-- Column A & B Cells -->
+      <rect x="0" y="24" width="26" height="28" fill="#18181b" stroke="#27272a" /><text x="9" y="42" class="hdr">1</text>
+      <rect x="26" y="24" width="60" height="28" fill="#09090b" stroke="#27272a" /><text x="34" y="42" class="mono">Item</text>
+      <rect x="86" y="24" width="72" height="28" fill="#09090b" stroke="#27272a" class="col-b-cell" /><text x="94" y="42" class="mono">Amount</text>
 
-      <rect x="0" y="106" width="28" height="28" fill="#18181b" stroke="#27272a" /><text x="10" y="124" class="hdr">4</text>
-      <rect x="28" y="106" width="72" height="28" fill="#09090b" stroke="#27272a" /><text x="36" y="124" class="mono">Desk</text>
-      <rect x="100" y="106" width="72" height="28" fill="#09090b" stroke="#27272a" /><text x="122" y="124" class="mono">2,100</text>
-      <rect x="172" y="106" width="72" height="28" fill="#09090b" stroke="#27272a" /><text x="196" y="124" class="mono" style="fill:#34d399;">105</text>
+      <rect x="0" y="52" width="26" height="28" fill="#18181b" stroke="#27272a" /><text x="9" y="70" class="hdr">2</text>
+      <rect x="26" y="52" width="60" height="28" fill="#09090b" stroke="#27272a" /><text x="34" y="70" class="mono">Paper</text>
+      <rect x="86" y="52" width="72" height="28" fill="url(#rangeFill)" stroke="#27272a" class="col-b-cell" /><text x="96" y="70" class="mono">₹ 450.00</text>
 
-      <!-- Animated Multi-Range Box -->
-      <rect x="28" y="22" width="72" height="28" fill="url(#rangeFill)" stroke="#6366f1" stroke-width="2" class="range-rect" />
-      <g class="range-dot">
-        <rect x="96" y="46" width="7" height="7" rx="2" fill="#34d399" stroke="#09090b" stroke-width="1.3" />
+      <rect x="0" y="80" width="26" height="28" fill="#18181b" stroke="#27272a" /><text x="9" y="98" class="hdr">3</text>
+      <rect x="26" y="80" width="60" height="28" fill="#09090b" stroke="#27272a" /><text x="34" y="98" class="mono">Ink</text>
+      <rect x="86" y="80" width="72" height="28" fill="url(#rangeFill)" stroke="#27272a" class="col-b-cell" /><text x="96" y="98" class="mono">₹ 950.00</text>
+
+      <rect x="0" y="108" width="26" height="28" fill="#18181b" stroke="#27272a" /><text x="9" y="126" class="hdr">4</text>
+      <rect x="26" y="108" width="60" height="28" fill="#09090b" stroke="#27272a" /><text x="34" y="126" class="mono">Desk</text>
+      <rect x="86" y="108" width="72" height="28" fill="url(#rangeFill)" stroke="#27272a" class="col-b-cell" /><text x="96" y="126" class="mono" style="fill:#34d399;">₹ 2,100</text>
+
+      <!-- Live Full-Height Resize Guide + Pixel Pill -->
+      <g class="col-resize-guide">
+        <line x1="158" y1="0" x2="158" y2="142" stroke="#6366f1" stroke-width="2.5" />
+        <rect x="163" y="4" width="46" height="18" rx="5" fill="#18181b" stroke="#4f46e5" stroke-width="1" />
+        <text x="171" y="16" font-family="ui-monospace, monospace" font-size="9.5" font-weight="700" fill="#fafafa">134 px</text>
       </g>
     </g>
 
-    <rect x="14" y="204" width="244" height="40" rx="7" fill="#18181f" stroke="#27272a" />
-    <text x="24" y="221" class="kbd">↑ ↓ ← →   Shift+Arrow   Ctrl+C/V</text>
-    <text x="24" y="236" class="panelSub">Instant keyboard nav + Sum: 3500 · Avg: 1166</text>
+    <rect x="14" y="216" width="244" height="44" rx="7" fill="#18181f" stroke="#27272a" />
+    <text x="24" y="234" class="kbd">Auto-fit · Resize px · Move ← →</text>
+    <text x="24" y="249" class="panelSub">Auto-shifts =formulas &amp; anchored dropdowns</text>
   </g>
 
-  <!-- CARD 2: Anchored Dropdowns + Borders + Keyboard Control -->
-  <g transform="translate(304, 62)">
-    <rect x="0" y="0" width="272" height="260" rx="11" fill="#111116" stroke="#27272a" stroke-width="1.2" />
-    <text x="14" y="24" class="panelTitle">2. Anchored Keyboard Menus</text>
-    <text x="14" y="40" class="panelSub">↑↓ Scroll · Enter Select · 10 Border Diagrams</text>
+  <!-- CARD 2: Google Sheets-Style Import & Multi-Format Export -->
+  <g transform="translate(304, 64)">
+    <rect x="0" y="0" width="272" height="276" rx="11" fill="#111116" stroke="#27272a" stroke-width="1.2" />
+    <text x="14" y="24" class="panelTitle">2. Smart Import &amp; Export</text>
+    <text x="14" y="40" class="panelSub">XLSX · PDF · CSV · TSV · TXT · HTML · JSON</text>
 
-    <!-- Dropdown Card -->
-    <g transform="translate(18, 52)">
-      <rect x="0" y="0" width="236" height="156" rx="9" fill="#18181f" stroke="#3f3f46" stroke-width="1.2" />
+    <!-- Google Sheets-style Modal Preview -->
+    <g transform="translate(14, 52)">
+      <rect x="0" y="0" width="244" height="176" rx="9" fill="#18181f" stroke="#3f3f46" stroke-width="1.2" />
+      <text x="12" y="21" class="panelTitle" style="font-size:12px;">Import file</text>
+      <text x="224" y="21" class="hdr">✕</text>
+      <text x="12" y="38" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#34d399">ledger-q4.xlsx · 2 sheets</text>
 
-      <!-- Moving Keyboard Highlight -->
-      <rect x="6" y="8" width="224" height="28" rx="6" fill="#312e81" stroke="#6366f1" stroke-width="1" class="menu-cursor" />
+      <!-- Trigger Pill -->
+      <rect x="12" y="46" width="220" height="24" rx="5" fill="#09090b" stroke="#6366f1" stroke-width="1" />
+      <text x="20" y="61.5" class="menuItem">Replace spreadsheet</text>
+      <text x="218" y="61.5" class="hdr">▾</text>
 
-      <text x="16" y="26" class="menuHot">✓  Sheet1</text>
-      <text x="212" y="26" class="kbd">≡</text>
+      <!-- Dropdown List with Animated Focus -->
+      <rect x="12" y="74" width="220" height="80" rx="6" fill="#09090b" stroke="#27272a" />
+      <rect x="16" y="78" width="212" height="22" rx="4" fill="#312e81" class="import-cursor" />
+      <text x="22" y="93" class="menuHot">Create new spreadsheet</text>
+      <text x="22" y="117" class="menuItem">Insert new sheet(s)</text>
+      <text x="22" y="141" class="menuItem">Replace spreadsheet</text>
 
-      <text x="16" y="56" class="menuItem">▦  Expenses Q4</text>
-      <rect x="190" y="45" width="32" height="12" rx="4" fill="#10b981" fill-opacity="0.25" />
-      <text x="195" y="54" font-family="ui-monospace, monospace" font-size="9" fill="#6ee7b7">Tab</text>
-
-      <text x="16" y="86" class="menuItem">▦  Revenue Forecast</text>
-
-      <line x1="8" y1="98" x2="228" y2="98" stroke="#27272a" />
-
-      <!-- Mini Border Presets Row -->
-      <text x="14" y="114" class="hdr">VISUAL BORDERS (5×2 + COLOR SWATCHES)</text>
-      <rect x="14" y="122" width="38" height="24" rx="5" fill="#312e81" stroke="#818cf8" />
-      <rect x="26" y="127" width="14" height="14" fill="none" stroke="#c7d2fe" stroke-width="1.8" />
-      <rect x="60" y="122" width="38" height="24" rx="5" fill="#27272a" stroke="#3f3f46" />
-      <line x1="72" y1="127" x2="86" y2="127" stroke="#e4e4e7" stroke-width="2" />
-      <rect x="106" y="122" width="38" height="24" rx="5" fill="#27272a" stroke="#3f3f46" />
-      <line x1="118" y1="141" x2="132" y2="141" stroke="#e4e4e7" stroke-width="2" />
-      <rect x="152" y="122" width="38" height="24" rx="5" fill="#27272a" stroke="#3f3f46" />
-      <line x1="164" y1="134" x2="178" y2="134" stroke="#e4e4e7" stroke-width="2" />
-      <line x1="171" y1="127" x2="171" y2="141" stroke="#e4e4e7" stroke-width="2" />
-      <circle cx="212" cy="134" r="8" fill="#6366f1" stroke="#fafafa" stroke-width="1.5" />
+      <!-- Accept Button -->
+      <rect x="148" y="156" width="84" height="16" rx="4" fill="#15803d" />
+      <text x="162" y="167.5" font-family="-apple-system, sans-serif" font-size="9.5" font-weight="700" fill="#ffffff">Import data</text>
     </g>
 
-    <rect x="14" y="216" width="244" height="30" rx="7" fill="#18181f" stroke="#27272a" />
-    <text x="24" y="235" class="kbd">PgUp / PgDn / Home / End / Esc</text>
+    <rect x="14" y="236" width="244" height="26" rx="7" fill="#18181f" stroke="#27272a" />
+    <text x="24" y="253" class="kbd">↑ ↓ Enter Keyboard · Direct File Picker</text>
   </g>
 
-  <!-- CARD 3: Mobile Hold-and-Move + Raised Dock -->
-  <g transform="translate(592, 62)">
-    <rect x="0" y="0" width="272" height="260" rx="11" fill="#111116" stroke="#27272a" stroke-width="1.2" />
-    <text x="14" y="24" class="panelTitle">3. Mobile Touch &amp; Responsive Dock</text>
-    <text x="14" y="40" class="panelSub">Hold &amp; Slide to Select · Lifted Android Bar</text>
+  <!-- CARD 3: Smooth Mobile Touch & Responsive Dock -->
+  <g transform="translate(592, 64)">
+    <rect x="0" y="0" width="272" height="276" rx="11" fill="#111116" stroke="#27272a" stroke-width="1.2" />
+    <text x="14" y="24" class="panelTitle">3. Mobile Touch &amp; Menus</text>
+    <text x="14" y="40" class="panelSub">Hold &amp; Slide Select · Header ▾ Actions</text>
 
-    <!-- Phone Frame Preview -->
+    <!-- Phone Frame -->
     <g transform="translate(26, 52)">
-      <rect x="0" y="0" width="220" height="194" rx="14" fill="#09090b" stroke="#3f3f46" stroke-width="1.4" />
+      <rect x="0" y="0" width="220" height="210" rx="14" fill="#09090b" stroke="#3f3f46" stroke-width="1.4" />
 
       <!-- Selecting pill -->
       <rect x="92" y="8" width="120" height="20" rx="10" fill="#312e81" stroke="#6366f1" stroke-width="1" />
@@ -178,30 +194,31 @@
         <rect x="64" y="52" width="64" height="26" fill="#18181b" stroke="#2e2e33" />
         <rect x="128" y="52" width="64" height="26" fill="#18181b" stroke="#2e2e33" />
 
-        <!-- Expanding selection -->
-        <rect x="0" y="0" width="128" height="78" fill="#6366f1" fill-opacity="0.2" stroke="#6366f1" stroke-width="2" />
+        <!-- Animated expanding touch selection -->
+        <rect x="0" y="0" width="64" height="26" fill="#6366f1" fill-opacity="0.22" stroke="#6366f1" stroke-width="2" class="touch-box" />
 
-        <!-- Animated finger indicator -->
+        <!-- Animated finger touch ring -->
         <g transform="translate(24, 14)" class="touch-pos">
           <circle cx="0" cy="0" r="10" fill="#34d399" class="touch-ring" />
           <circle cx="0" cy="0" r="6" fill="#34d399" stroke="#09090b" stroke-width="1.5" />
         </g>
       </g>
 
-      <!-- Two-tier Mobile Bottom Dock with Safe Clearance -->
-      <g transform="translate(8, 124)">
-        <rect x="0" y="0" width="204" height="52" rx="8" fill="#18181b" stroke="#27272a" />
+      <!-- Two-tier Mobile Bottom Dock -->
+      <g transform="translate(8, 128)">
+        <rect x="0" y="0" width="204" height="58" rx="8" fill="#18181b" stroke="#27272a" />
         <text x="8" y="16" font-family="ui-monospace, monospace" font-size="9.5" fill="#a1a1aa">50×26</text>
         <rect x="108" y="5" width="44" height="16" rx="4" fill="#27272a" /><text x="114" y="16" font-family="-apple-system, sans-serif" font-size="9" font-weight="700" fill="#e4e4e7">+ Rows</text>
         <rect x="156" y="5" width="40" height="16" rx="4" fill="#27272a" /><text x="163" y="16" font-family="-apple-system, sans-serif" font-size="9" font-weight="700" fill="#e4e4e7">+ Col</text>
-        <line x1="0" y1="25" x2="204" y2="25" stroke="#27272a" />
-        <rect x="8" y="29" width="20" height="18" rx="4" fill="#27272a" /><text x="14" y="42" font-size="11" fill="#f4f4f5">+</text>
-        <rect x="32" y="29" width="20" height="18" rx="4" fill="#27272a" /><text x="38" y="42" font-size="11" fill="#f4f4f5">≡</text>
-        <rect x="56" y="29" width="58" height="18" rx="4" fill="#09090b" stroke="#3f3f46" /><text x="64" y="41" font-size="9.5" font-weight="700" fill="#fafafa">Sheet1 ▾</text>
+        <line x1="0" y1="26" x2="204" y2="26" stroke="#27272a" />
+        <rect x="8" y="32" width="20" height="18" rx="4" fill="#27272a" /><text x="14" y="45" font-size="11" fill="#f4f4f5">+</text>
+        <rect x="32" y="32" width="20" height="18" rx="4" fill="#27272a" /><text x="38" y="45" font-size="11" fill="#f4f4f5">≡</text>
+        <rect x="56" y="32" width="60" height="18" rx="4" fill="#09090b" stroke="#3f3f46" /><text x="64" y="44" font-size="9.5" font-weight="700" fill="#fafafa">Sheet1 ▾</text>
+        <text x="130" y="44" font-family="ui-monospace, monospace" font-size="8.5" font-weight="700" fill="#34d399">Auto-fit ✓</text>
       </g>
 
-      <!-- Android Safe Bar Indicator -->
-      <rect x="78" y="184" width="64" height="4" rx="2" fill="#52525b" />
+      <!-- Mobile Home Indicator -->
+      <rect x="78" y="198" width="64" height="4" rx="2" fill="#52525b" />
     </g>
   </g>
 </svg>

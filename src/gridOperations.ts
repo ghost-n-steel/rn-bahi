@@ -88,8 +88,9 @@ export function insertRowsInGrid(
   formats: CellFormatMap,
   totalRows: number,
   atRow1Based: number,
-  count: number
-): { data: CellGrid; formats: CellFormatMap; rowCount: number } {
+  count: number,
+  rowHeights?: Record<number, number>
+): { data: CellGrid; formats: CellFormatMap; rowCount: number; rowHeights?: Record<number, number> } {
   const n = Math.max(1, Math.floor(count));
   const nextData: CellGrid = {};
   const nextFormats: CellFormatMap = {};
@@ -112,7 +113,17 @@ export function insertRowsInGrid(
     nextFormats[`${p.col}${newRow}`] = fmt;
   }
 
-  return { data: nextData, formats: nextFormats, rowCount: totalRows + n };
+  let nextRowHeights: Record<number, number> | undefined = undefined;
+  if (rowHeights) {
+    nextRowHeights = {};
+    for (const [k, h] of Object.entries(rowHeights)) {
+      const r = Number(k);
+      if (isNaN(r) || typeof h !== 'number') continue;
+      nextRowHeights[r >= atRow1Based ? r + n : r] = h;
+    }
+  }
+
+  return { data: nextData, formats: nextFormats, rowCount: totalRows + n, rowHeights: nextRowHeights };
 }
 
 export function deleteRowsInGrid(
@@ -120,8 +131,9 @@ export function deleteRowsInGrid(
   formats: CellFormatMap,
   totalRows: number,
   startRow1Based: number,
-  count: number
-): { data: CellGrid; formats: CellFormatMap; rowCount: number } {
+  count: number,
+  rowHeights?: Record<number, number>
+): { data: CellGrid; formats: CellFormatMap; rowCount: number; rowHeights?: Record<number, number> } {
   const safeCount = Math.max(1, Math.min(totalRows - 1, Math.floor(count)));
   const endRow = startRow1Based + safeCount - 1;
   const nextData: CellGrid = {};
@@ -147,10 +159,22 @@ export function deleteRowsInGrid(
     nextFormats[`${p.col}${newRow}`] = fmt;
   }
 
+  let nextRowHeights: Record<number, number> | undefined = undefined;
+  if (rowHeights) {
+    nextRowHeights = {};
+    for (const [k, h] of Object.entries(rowHeights)) {
+      const r = Number(k);
+      if (isNaN(r) || typeof h !== 'number') continue;
+      if (r >= startRow1Based && r <= endRow) continue;
+      nextRowHeights[r > endRow ? r - safeCount : r] = h;
+    }
+  }
+
   return {
     data: nextData,
     formats: nextFormats,
     rowCount: Math.max(1, totalRows - safeCount),
+    rowHeights: nextRowHeights,
   };
 }
 
@@ -159,8 +183,9 @@ export function insertColsInGrid(
   formats: CellFormatMap,
   totalCols: number,
   atCol0Based: number,
-  count: number
-): { data: CellGrid; formats: CellFormatMap; colCount: number } {
+  count: number,
+  colWidths?: Record<number, number>
+): { data: CellGrid; formats: CellFormatMap; colCount: number; colWidths?: Record<number, number> } {
   const n = Math.max(1, Math.floor(count));
   const nextData: CellGrid = {};
   const nextFormats: CellFormatMap = {};
@@ -183,7 +208,17 @@ export function insertColsInGrid(
     nextFormats[`${colIndexToLetter(newColIdx)}${p.row}`] = fmt;
   }
 
-  return { data: nextData, formats: nextFormats, colCount: totalCols + n };
+  let nextColWidths: Record<number, number> | undefined = undefined;
+  if (colWidths) {
+    nextColWidths = {};
+    for (const [k, w] of Object.entries(colWidths)) {
+      const c = Number(k);
+      if (isNaN(c) || typeof w !== 'number') continue;
+      nextColWidths[c >= atCol0Based ? c + n : c] = w;
+    }
+  }
+
+  return { data: nextData, formats: nextFormats, colCount: totalCols + n, colWidths: nextColWidths };
 }
 
 export function deleteColsInGrid(
@@ -191,8 +226,9 @@ export function deleteColsInGrid(
   formats: CellFormatMap,
   totalCols: number,
   startCol0Based: number,
-  count: number
-): { data: CellGrid; formats: CellFormatMap; colCount: number } {
+  count: number,
+  colWidths?: Record<number, number>
+): { data: CellGrid; formats: CellFormatMap; colCount: number; colWidths?: Record<number, number> } {
   const safeCount = Math.max(1, Math.min(totalCols - 1, Math.floor(count)));
   const endCol = startCol0Based + safeCount - 1;
   const nextData: CellGrid = {};
@@ -218,10 +254,22 @@ export function deleteColsInGrid(
     nextFormats[`${colIndexToLetter(newColIdx)}${p.row}`] = fmt;
   }
 
+  let nextColWidths: Record<number, number> | undefined = undefined;
+  if (colWidths) {
+    nextColWidths = {};
+    for (const [k, w] of Object.entries(colWidths)) {
+      const c = Number(k);
+      if (isNaN(c) || typeof w !== 'number') continue;
+      if (c >= startCol0Based && c <= endCol) continue;
+      nextColWidths[c > endCol ? c - safeCount : c] = w;
+    }
+  }
+
   return {
     data: nextData,
     formats: nextFormats,
     colCount: Math.max(1, totalCols - safeCount),
+    colWidths: nextColWidths,
   };
 }
 
@@ -340,15 +388,16 @@ export function moveRowsInGrid(
   totalRows: number,
   startRow1Based: number,
   count: number,
-  destStartRow1Based: number
-): { data: CellGrid; formats: CellFormatMap; newStartRow: number } {
+  destStartRow1Based: number,
+  rowHeights?: Record<number, number>
+): { data: CellGrid; formats: CellFormatMap; newStartRow: number; rowHeights?: Record<number, number> } {
   const safeCount = Math.max(1, Math.min(totalRows, count));
   const maxStart = Math.max(1, totalRows - safeCount + 1);
   const clampedDest = Math.max(1, Math.min(maxStart, destStartRow1Based));
   const endRow = startRow1Based + safeCount - 1;
 
   if (clampedDest === startRow1Based) {
-    return { data, formats, newStartRow: startRow1Based };
+    return { data, formats, newStartRow: startRow1Based, rowHeights };
   }
 
   const mapRow = (r: number): number => {
@@ -385,7 +434,17 @@ export function moveRowsInGrid(
     nextFormats[`${p.col}${mappedRow}`] = fmt;
   }
 
-  return { data: nextData, formats: nextFormats, newStartRow: clampedDest };
+  let nextRowHeights: Record<number, number> | undefined = undefined;
+  if (rowHeights) {
+    nextRowHeights = {};
+    for (const [k, h] of Object.entries(rowHeights)) {
+      const r = Number(k);
+      if (isNaN(r) || typeof h !== 'number') continue;
+      nextRowHeights[mapRow(r)] = h;
+    }
+  }
+
+  return { data: nextData, formats: nextFormats, newStartRow: clampedDest, rowHeights: nextRowHeights };
 }
 
 /**
@@ -398,15 +457,16 @@ export function moveColsInGrid(
   totalCols: number,
   startCol0Based: number,
   count: number,
-  destStartCol0Based: number
-): { data: CellGrid; formats: CellFormatMap; newStartCol: number } {
+  destStartCol0Based: number,
+  colWidths?: Record<number, number>
+): { data: CellGrid; formats: CellFormatMap; newStartCol: number; colWidths?: Record<number, number> } {
   const safeCount = Math.max(1, Math.min(totalCols, count));
   const maxStart = Math.max(0, totalCols - safeCount);
   const clampedDest = Math.max(0, Math.min(maxStart, destStartCol0Based));
   const endCol = startCol0Based + safeCount - 1;
 
   if (clampedDest === startCol0Based) {
-    return { data, formats, newStartCol: startCol0Based };
+    return { data, formats, newStartCol: startCol0Based, colWidths };
   }
 
   const mapCol = (c: number): number => {
@@ -443,7 +503,17 @@ export function moveColsInGrid(
     nextFormats[`${colIndexToLetter(mappedCol)}${p.row}`] = fmt;
   }
 
-  return { data: nextData, formats: nextFormats, newStartCol: clampedDest };
+  let nextColWidths: Record<number, number> | undefined = undefined;
+  if (colWidths) {
+    nextColWidths = {};
+    for (const [k, w] of Object.entries(colWidths)) {
+      const c = Number(k);
+      if (isNaN(c) || typeof w !== 'number') continue;
+      nextColWidths[mapCol(c)] = w;
+    }
+  }
+
+  return { data: nextData, formats: nextFormats, newStartCol: clampedDest, colWidths: nextColWidths };
 }
 
 /**

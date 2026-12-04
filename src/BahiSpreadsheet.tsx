@@ -25,6 +25,7 @@ import {
 import { FORMULA_CATALOG, PALETTE_COLORS, ZOOM_LEVELS } from './constants';
 import {
   colIndexToLetter,
+  colLetterToIndex,
   computeSheetValues,
   evaluateFormula,
   formatDisplayValue,
@@ -47,6 +48,24 @@ import {
   RangeBounds,
   sortSheetByColumn,
 } from './gridOperations';
+import {
+  aoaToCellGrid,
+  detectAndParseSpreadsheet,
+  exportCSV as exportDelimitedCSV,
+  exportTSV as exportDelimitedTSV,
+  getPopulatedBounds,
+  isDelimitedImportFormat,
+  ParsedSheetResult,
+  parseSpreadsheetInput,
+  parseWorkbookExcelXML,
+  parseWorkbookJSON,
+  parseWorkbookXLSX,
+  serializeWorkbookExcelXML,
+  serializeWorkbookJSON,
+  serializeWorkbookPDF,
+  serializeWorkbookXLSX,
+  sheetToAOA,
+} from './interop';
 import { flushWorkbook, loadWorkbook, saveWorkbook } from './storage';
 import {
   BahiSpreadsheetProps,
@@ -55,14 +74,65 @@ import {
   CellFormat,
   CellFormatMap,
   CellGrid,
+  ExportAOAOptions,
+  ExportDelimitedOptions,
+  ExportFilePayload,
+  ExportFormat,
+  ExportPDFOptions,
+  ExportXLSXOptions,
+  ImportFilePayload,
+  ImportFormat,
+  ImportSheetOptions,
+  ImportTargetMode,
+  ImportWorkbookOptions,
+  SeparatorMode,
   SheetData,
   TextAlign,
   ThemeMode,
+  WorkbookExportData,
 } from './types';
 
 interface HistorySnapshot {
   data: CellGrid;
   formats: CellFormatMap;
+  colWidths?: Record<number, number>;
+  rowHeights?: Record<number, number>;
+}
+
+function findOffsetIndex(offsets: number[], pos: number): number {
+  const n = offsets.length - 1;
+  if (n <= 0) return 0;
+  if (pos <= offsets[0]) return 0;
+  if (pos >= offsets[n]) return n - 1;
+  let lo = 0;
+  let hi = n - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (offsets[mid + 1] <= pos) {
+      lo = mid + 1;
+    } else if (offsets[mid] > pos) {
+      hi = mid - 1;
+    } else {
+      return mid;
+    }
+  }
+  return Math.max(0, Math.min(n - 1, lo));
+}
+
+function computeVisibleOffsetWindow(
+  offsets: number[],
+  scrollPos: number,
+  viewSpan: number,
+  totalCount: number,
+  overscan: number
+): { start: number; end: number } {
+  if (totalCount <= 0) return { start: 0, end: 0 };
+  const first = findOffsetIndex(offsets, Math.max(0, scrollPos));
+  const last = findOffsetIndex(offsets, Math.max(0, scrollPos + Math.max(40, viewSpan)));
+  return {
+    start: Math.max(0, first - overscan),
+    end: Math.min(totalCount - 1, last + overscan),
+  };
 }
 
 interface SelectionBounds {
@@ -167,6 +237,7 @@ interface TooltipState {
   shortcut?: string;
   x: number;
   y: number;
+  estW?: number;
 }
 
 interface ToolButtonProps {
@@ -344,9 +415,11 @@ interface ColHeaderCellProps {
   isPrimaryCol: boolean;
   isDropColTarget: boolean;
   palette: PaletteTheme;
-  onPressCol: (col: string) => void;
-  onColMouseDown: (colIndex: number, startMove: boolean) => void;
+  onPressCol: (col: string, shiftKey?: boolean) => void;
+  onColMouseDown: (colIndex: number, startMove: boolean, shiftKey?: boolean) => void;
   onColMouseEnter: (colIndex: number) => void;
+  onStartColResize: (colIndex: number, clientX: number) => void;
+  onAutoFitCol: (colIndex: number) => void;
   onOpenColMenu: (col: string, colIndex: number, clientX: number, clientY: number) => void;
 }
 
@@ -363,11 +436,16 @@ const ColHeaderCell = memo(
     onPressCol,
     onColMouseDown,
     onColMouseEnter,
+    onStartColResize,
+    onAutoFitCol,
     onOpenColMenu,
   }: ColHeaderCellProps) => {
     const [hovered, setHovered] = useState(false);
     const [grabHover, setGrabHover] = useState(false);
-    const showCaret = Platform.OS === 'web' ? hovered || isPrimaryCol : isPrimaryCol;
+    const [resizeHover, setResizeHover] = useState(false);
+    const edgeClickRef = useRef<number>(0);
+    const showCaret = (Platform.OS === 'web' ? hovered || isPrimaryCol : isPrimaryCol) && width >= 44;
+    const isNarrow = width < 64;
 
     useEffect(() => {
       if (!isActive && grabHover) setGrabHover(false);
@@ -377,18 +455,20 @@ const ColHeaderCell = memo(
       Platform.OS === 'web'
         ? {
             onMouseMove: (e: any) => {
-              if (!isActive || !e?.currentTarget?.getBoundingClientRect) {
+              if (!e?.currentTarget?.getBoundingClientRect) {
                 if (grabHover) setGrabHover(false);
+                if (resizeHover) setResizeHover(false);
                 return;
               }
               const rect = e.currentTarget.getBoundingClientRect();
               const x = e.clientX - rect.left;
               const y = e.clientY - rect.top;
-              const inCaretArea = x >= rect.width - 24 && y >= 4 && y <= rect.height - 4;
-              const onEdge =
-                !inCaretArea &&
-                (x <= 6 || x >= rect.width - 6 || y <= 5 || y >= rect.height - 5);
-              if (onEdge !== grabHover) setGrabHover(onEdge);
+              const onResizeEdge = x >= rect.width - 6;
+              if (onResizeEdge !== resizeHover) setResizeHover(onResizeEdge);
+              const caretW = isNarrow ? 18 : 24;
+              const inCaretArea = showCaret && x >= rect.width - caretW - 4 && x < rect.width - 6 && y >= 2 && y <= rect.height - 2;
+              const canGrab = isActive && !onResizeEdge && !inCaretArea;
+              if (canGrab !== grabHover) setGrabHover(canGrab);
             },
             onMouseEnter: () => {
               setHovered(true);
@@ -397,24 +477,37 @@ const ColHeaderCell = memo(
             onMouseLeave: () => {
               setHovered(false);
               if (grabHover) setGrabHover(false);
+              if (resizeHover) setResizeHover(false);
             },
             onMouseDown: (e: any) => {
               if (e?.button !== 0) return;
-              if (isActive && e?.currentTarget?.getBoundingClientRect) {
+              if (e?.currentTarget?.getBoundingClientRect) {
                 const rect = e.currentTarget.getBoundingClientRect();
                 const x = e.clientX - rect.left;
                 const y = e.clientY - rect.top;
-                const inCaretArea = x >= rect.width - 24 && y >= 4 && y <= rect.height - 4;
-                const onEdge =
-                  !inCaretArea &&
-                  (x <= 6 || x >= rect.width - 6 || y <= 5 || y >= rect.height - 5);
-                if (onEdge) {
+                const onResizeEdge = x >= rect.width - 6;
+                if (onResizeEdge) {
                   e?.preventDefault?.();
+                  e?.stopPropagation?.();
+                  const now = Date.now();
+                  if (now - edgeClickRef.current < 320) {
+                    edgeClickRef.current = 0;
+                    onAutoFitCol(colIndex);
+                    return;
+                  }
+                  edgeClickRef.current = now;
+                  onStartColResize(colIndex, e.clientX);
+                  return;
                 }
-                onColMouseDown(colIndex, onEdge);
-                return;
+                const caretW = isNarrow ? 18 : 24;
+                const inCaretArea = showCaret && x >= rect.width - caretW - 4 && y >= 2 && y <= rect.height - 2;
+                if (isActive && !inCaretArea && !e?.shiftKey) {
+                  e?.preventDefault?.();
+                  onColMouseDown(colIndex, true, false);
+                  return;
+                }
               }
-              onColMouseDown(colIndex, false);
+              onColMouseDown(colIndex, false, Boolean(e?.shiftKey));
             },
             onContextMenu: (e: any) => {
               e?.preventDefault?.();
@@ -426,7 +519,7 @@ const ColHeaderCell = memo(
 
     return (
       <Pressable
-        onPress={() => onPressCol(col)}
+        onPress={(e: any) => onPressCol(col, Boolean(e?.nativeEvent?.shiftKey))}
         onLongPress={() => onOpenColMenu(col, colIndex, 100, 140)}
         style={[
           styles.colHeaderCell,
@@ -442,10 +535,11 @@ const ColHeaderCell = memo(
           },
           isDropColTarget && {
             borderLeftColor: palette.selectionBorder,
-            borderLeftWidth: 2.5,
+            borderLeftWidth: 3,
           },
           Platform.OS === 'web' && ({ outlineStyle: 'none', outlineWidth: 0 } as any),
-          Platform.OS === 'web' && grabHover && ({ cursor: 'grab' } as any),
+          Platform.OS === 'web' && resizeHover && ({ cursor: 'col-resize' } as any),
+          Platform.OS === 'web' && !resizeHover && grabHover && ({ cursor: 'grab' } as any),
         ]}
         {...webProps}
       >
@@ -453,12 +547,28 @@ const ColHeaderCell = memo(
           numberOfLines={1}
           style={[
             styles.headerText,
+            showCaret && isNarrow && { paddingRight: 16 },
             { color: isActive ? palette.activeHeaderText : palette.headerText },
             isActive && styles.headerTextBold,
           ]}
         >
           {col}
         </Text>
+
+        {resizeHover && (
+          <View
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              right: -1,
+              top: 0,
+              bottom: 0,
+              width: 3,
+              backgroundColor: palette.selectionBorder,
+              zIndex: 30,
+            }}
+          />
+        )}
 
         {showCaret && (
           <Pressable
@@ -468,23 +578,31 @@ const ColHeaderCell = memo(
               let y = 140;
               if (Platform.OS === 'web' && e?.currentTarget?.getBoundingClientRect) {
                 const rect = e.currentTarget.getBoundingClientRect();
-                x = rect.left;
+                const winW = (globalThis as any).window?.innerWidth || 1000;
+                // Anchor cleanly below the caret; if column widened past ~160px or near right edge, align menu right edge with caret right edge
+                x =
+                  width > 160 || rect.left + 266 > winW
+                    ? Math.max(8, rect.right - 262)
+                    : rect.left;
                 y = rect.bottom + 4;
               }
               onOpenColMenu(col, colIndex, x, y);
             }}
             {...(Platform.OS === 'web' ? ({ onMouseDown: (e: any) => e?.stopPropagation?.() } as any) : {})}
-            hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+            hitSlop={Platform.OS === 'web' ? { top: 4, bottom: 4, left: 4, right: 2 } : { top: 10, bottom: 10, left: 10, right: 8 }}
             style={[
               styles.colCaretBtn,
+              isNarrow && { width: 14, height: 14, borderRadius: 7, right: 5 },
+              !isNarrow && { right: 6 },
               {
+                zIndex: 25,
                 backgroundColor: isActive ? palette.cellBg : palette.toolbarBtnBg,
                 borderColor: palette.toolbarDivider,
               },
-              Platform.OS === 'web' && ({ outlineStyle: 'none', outlineWidth: 0 } as any),
+              Platform.OS === 'web' && ({ outlineStyle: 'none', outlineWidth: 0, cursor: 'pointer' } as any),
             ]}
           >
-            <Text style={[styles.colCaretGlyph, { color: palette.cellText }]}>▾</Text>
+            <Text style={[styles.colCaretGlyph, isNarrow && { fontSize: 8.5 }, { color: palette.cellText }]}>▾</Text>
           </Pressable>
         )}
       </Pressable>
@@ -502,9 +620,11 @@ interface RowHeaderCellProps {
   isPrimaryRow: boolean;
   isDropRowTarget: boolean;
   palette: PaletteTheme;
-  onPressRow: (rowNum: number) => void;
-  onRowMouseDown: (rowNum: number, startMove: boolean) => void;
+  onPressRow: (rowNum: number, shiftKey?: boolean) => void;
+  onRowMouseDown: (rowNum: number, startMove: boolean, shiftKey?: boolean) => void;
   onRowMouseEnter: (rowNum: number) => void;
+  onStartRowResize: (rowNum: number, clientY: number) => void;
+  onResetRowHeight: (rowNum: number) => void;
   onOpenRowMenu: (rowNum: number, clientX: number, clientY: number) => void;
 }
 
@@ -520,10 +640,14 @@ const RowHeaderCell = memo(
     onPressRow,
     onRowMouseDown,
     onRowMouseEnter,
+    onStartRowResize,
+    onResetRowHeight,
     onOpenRowMenu,
   }: RowHeaderCellProps) => {
     const [hovered, setHovered] = useState(false);
     const [grabHover, setGrabHover] = useState(false);
+    const [resizeHover, setResizeHover] = useState(false);
+    const edgeClickRef = useRef<number>(0);
     const showCaret = Platform.OS === 'web' ? hovered || isPrimaryRow : isPrimaryRow;
 
     useEffect(() => {
@@ -534,16 +658,19 @@ const RowHeaderCell = memo(
       Platform.OS === 'web'
         ? {
             onMouseMove: (e: any) => {
-              if (!isActive || !e?.currentTarget?.getBoundingClientRect) {
+              if (!e?.currentTarget?.getBoundingClientRect) {
                 if (grabHover) setGrabHover(false);
+                if (resizeHover) setResizeHover(false);
                 return;
               }
               const rect = e.currentTarget.getBoundingClientRect();
               const x = e.clientX - rect.left;
               const y = e.clientY - rect.top;
-              const inCaretArea = x >= rect.width - 18 && y >= 4 && y <= rect.height - 4;
-              const onEdge = !inCaretArea && (y <= 5 || y >= rect.height - 5);
-              if (onEdge !== grabHover) setGrabHover(onEdge);
+              const onResizeEdge = y >= rect.height - 5;
+              if (onResizeEdge !== resizeHover) setResizeHover(onResizeEdge);
+              const inCaretArea = showCaret && x >= rect.width - 18 && y >= 2 && y < rect.height - 5;
+              const canGrab = isActive && !onResizeEdge && !inCaretArea;
+              if (canGrab !== grabHover) setGrabHover(canGrab);
             },
             onMouseEnter: () => {
               setHovered(true);
@@ -552,20 +679,36 @@ const RowHeaderCell = memo(
             onMouseLeave: () => {
               setHovered(false);
               if (grabHover) setGrabHover(false);
+              if (resizeHover) setResizeHover(false);
             },
             onMouseDown: (e: any) => {
               if (e?.button !== 0) return;
-              if (isActive && e?.currentTarget?.getBoundingClientRect) {
+              if (e?.currentTarget?.getBoundingClientRect) {
                 const rect = e.currentTarget.getBoundingClientRect();
                 const x = e.clientX - rect.left;
                 const y = e.clientY - rect.top;
-                const inCaretArea = x >= rect.width - 18 && y >= 4 && y <= rect.height - 4;
-                const onEdge = !inCaretArea && (y <= 5 || y >= rect.height - 5);
-                if (onEdge) e?.preventDefault?.();
-                onRowMouseDown(rowNum, onEdge);
-                return;
+                const onResizeEdge = y >= rect.height - 5;
+                if (onResizeEdge) {
+                  e?.preventDefault?.();
+                  e?.stopPropagation?.();
+                  const now = Date.now();
+                  if (now - edgeClickRef.current < 320) {
+                    edgeClickRef.current = 0;
+                    onResetRowHeight(rowNum);
+                    return;
+                  }
+                  edgeClickRef.current = now;
+                  onStartRowResize(rowNum, e.clientY);
+                  return;
+                }
+                const inCaretArea = showCaret && x >= rect.width - 18 && y >= 2 && y < rect.height - 5;
+                if (isActive && !inCaretArea && !e?.shiftKey) {
+                  e?.preventDefault?.();
+                  onRowMouseDown(rowNum, true, false);
+                  return;
+                }
               }
-              onRowMouseDown(rowNum, false);
+              onRowMouseDown(rowNum, false, Boolean(e?.shiftKey));
             },
             onContextMenu: (e: any) => {
               e?.preventDefault?.();
@@ -577,7 +720,7 @@ const RowHeaderCell = memo(
 
     return (
       <Pressable
-        onPress={() => onPressRow(rowNum)}
+        onPress={(e: any) => onPressRow(rowNum, Boolean(e?.nativeEvent?.shiftKey))}
         onLongPress={() => onOpenRowMenu(rowNum, 80, 200)}
         style={[
           styles.rowHeaderCell,
@@ -596,7 +739,8 @@ const RowHeaderCell = memo(
             borderTopWidth: 2.5,
           },
           Platform.OS === 'web' && ({ outlineStyle: 'none', outlineWidth: 0 } as any),
-          Platform.OS === 'web' && grabHover && ({ cursor: 'grab' } as any),
+          Platform.OS === 'web' && resizeHover && ({ cursor: 'row-resize' } as any),
+          Platform.OS === 'web' && !resizeHover && grabHover && ({ cursor: 'grab' } as any),
         ]}
         {...webProps}
       >
@@ -626,10 +770,11 @@ const RowHeaderCell = memo(
               onOpenRowMenu(rowNum, x, y);
             }}
             {...(Platform.OS === 'web' ? ({ onMouseDown: (e: any) => e?.stopPropagation?.() } as any) : {})}
-            hitSlop={{ top: 5, bottom: 5, left: 4, right: 4 }}
+            hitSlop={Platform.OS === 'web' ? { top: 5, bottom: 5, left: 4, right: 4 } : { top: 10, bottom: 10, left: 10, right: 10 }}
             style={[
               styles.rowCaretBtn,
               {
+                zIndex: 25,
                 backgroundColor: isActive ? palette.cellBg : palette.toolbarBtnBg,
                 borderColor: palette.toolbarDivider,
               },
@@ -948,7 +1093,8 @@ interface GridRowProps {
   visibleColStart: number;
   visibleColEnd: number;
   colLetters: string[];
-  cellWidth: number;
+  colWidths: number[];
+  leftSpacerWidth: number;
   cellHeight: number;
   data: CellGrid;
   computedValues: Record<string, string>;
@@ -981,7 +1127,8 @@ const GridRow = memo(
     visibleColStart,
     visibleColEnd,
     colLetters,
-    cellWidth,
+    colWidths,
+    leftSpacerWidth,
     cellHeight,
     data,
     computedValues,
@@ -1009,7 +1156,6 @@ const GridRow = memo(
   }: GridRowProps) => {
     const rowInRange = rangeMinCol !== -1;
 
-    const leftSpacerWidth = visibleColStart * cellWidth;
     const slicedCols = colLetters.slice(visibleColStart, visibleColEnd + 1);
 
     return (
@@ -1017,6 +1163,7 @@ const GridRow = memo(
         {leftSpacerWidth > 0 && <View style={{ width: leftSpacerWidth, height: cellHeight }} />}
         {slicedCols.map((col, offsetIdx) => {
           const colIdx = visibleColStart + offsetIdx;
+          const colW = colWidths[colIdx] ?? 108;
           const cellId = `${col}${rowNum}`;
           const rawVal = data[cellId] || '';
           const compVal = computedValues[cellId] ?? rawVal;
@@ -1039,7 +1186,7 @@ const GridRow = memo(
             <GridCell
               key={cellId}
               cellId={cellId}
-              width={cellWidth}
+              width={colW}
               height={cellHeight}
               displayText={displayText}
               rawText={rawVal}
@@ -1085,6 +1232,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       onSheetsChange,
       onSelectCell,
       onThemeChange,
+      onExport,
+      onExportFile,
+      onPickImportFile,
+      onImport,
       enableFormulas = true,
       accentColor,
       cellWidth = 108,
@@ -1102,7 +1253,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     }: BahiSpreadsheetProps,
     ref: React.Ref<BahiSpreadsheetRef>
   ) => {
-    const { width: windowWidth } = useWindowDimensions();
+    const { width: windowWidth, height: windowHeight } = useWindowDimensions();
     const isCompact = Platform.OS !== 'web' || windowWidth < 680;
     const initialThemeProp: ThemeMode = isDark || theme === 'dark' ? 'dark' : 'light';
     const defaultColCount = Array.isArray(columns) ? columns.length : Math.max(1, columns);
@@ -1188,16 +1339,55 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       | 'sheetList'
       | 'sheetMenu'
       | 'csvModal'
+      | 'exportMenu'
+      | 'importModal'
       | 'colStats'
+      | 'resizeModal'
     >('none');
     const [selectedBorderColor, setSelectedBorderColor] = useState<string | null>(null);
     const [csvExportText, setCsvExportText] = useState<string>('');
+    const [exportPreviewMeta, setExportPreviewMeta] = useState<{
+      title: string;
+      filename: string;
+      mime: string;
+    }>({ title: 'CSV Export', filename: 'Sheet.csv', mime: 'text/csv;charset=utf-8;' });
+    const [exportCopyFeedback, setExportCopyFeedback] = useState<boolean>(false);
+    const [stagedImportFile, setStagedImportFile] = useState<{
+      name: string;
+      data: string | ArrayBuffer | Uint8Array;
+      isBinary: boolean;
+      isDelimited: boolean;
+      detectedFormat: ImportFormat;
+      sheetCount: number;
+      rowCount: number;
+      colCount: number;
+      cellCount: number;
+    } | null>(null);
+    const [importTargetMode, setImportTargetMode] = useState<ImportTargetMode>('replace-workbook');
+    const [importSeparatorMode, setImportSeparatorMode] = useState<SeparatorMode>('auto');
+    const [importCustomSeparator, setImportCustomSeparator] = useState<string>('|');
+    const [importConvertText, setImportConvertText] = useState<boolean>(true);
+    const [importOpenMenu, setImportOpenMenu] = useState<'none' | 'location' | 'separator'>('none');
+    const [importError, setImportError] = useState<string | null>(null);
     const [colStats, setColStats] = useState<ColumnStats | null>(null);
     const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
     const [tooltip, setTooltip] = useState<TooltipState | null>(null);
+    const [tooltipWidth, setTooltipWidth] = useState<number | null>(null);
     const [dropPreviewBounds, setDropPreviewBounds] = useState<RangeBounds | null>(null);
     const [dropRowTarget, setDropRowTarget] = useState<number | null>(null);
     const [dropColTarget, setDropColTarget] = useState<number | null>(null);
+    const [resizeGuide, setResizeGuide] = useState<{
+      kind: 'col' | 'row';
+      pos: number;
+      sizePx: number;
+    } | null>(null);
+    const [resizeModalState, setResizeModalState] = useState<{
+      kind: 'col' | 'row';
+      indices: number[];
+      title: string;
+      defaultPx: number;
+      valueText: string;
+    } | null>(null);
     const [menuSheetId, setMenuSheetId] = useState<string | null>(null);
     const [popoverAnchor, setPopoverAnchor] = useState<{
       x: number;
@@ -1205,7 +1395,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       placement: 'above' | 'below';
     } | null>(null);
     const [showSheetColorPicker, setShowSheetColorPicker] = useState<boolean>(false);
-    const [menuFocusIdx, setMenuFocusIdx] = useState<number>(0);
+    const [menuFocusIdx, setMenuFocusIdx] = useState<number>(-1);
     const [isTouchSelecting, setIsTouchSelecting] = useState<boolean>(false);
     const [renamingSheetId, setRenamingSheetId] = useState<string | null>(null);
     const [renameText, setRenameText] = useState<string>('');
@@ -1243,6 +1433,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     const lastDragHoverRef = useRef<string | null>(null);
     const suppressNextPressRef = useRef<boolean>(false);
     const rowDragAnchorRef = useRef<number | null>(null);
+    const colDragAnchorRef = useRef<number | null>(null);
     const touchSelectingRef = useRef<boolean>(false);
     const touchAnchorRef = useRef<string | null>(null);
     const touchDragMovedRef = useRef<boolean>(false);
@@ -1254,9 +1445,11 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       | { kind: 'cell'; grabOffsetCol: number; grabOffsetRow: number; sourceBounds: RangeBounds; destCol: number; destRow: number }
       | { kind: 'row'; startRow: number; count: number; destRow: number }
       | { kind: 'col'; startCol: number; count: number; destCol: number }
+      | { kind: 'col-resize'; colIndex: number; startX: number; startWidth: number; currentWidth: number }
+      | { kind: 'row-resize'; rowNum: number; startY: number; startHeight: number; currentHeight: number }
     >(null);
     const tooltipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const menuFocusIdxRef = useRef<number>(0);
+    const menuFocusIdxRef = useRef<number>(-1);
     menuFocusIdxRef.current = menuFocusIdx;
     const menuScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
     const menuScrollOffsetRef = useRef<number>(0);
@@ -1312,22 +1505,69 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     scaledCellWidthRef.current = scaledCellWidth;
     scaledCellHeightRef.current = scaledCellHeight;
 
-    // Recompute visible col/row windows when viewport, zoom, or row/col counts change
+    const sheetColWidths = activeSheet.colWidths;
+    const sheetRowHeights = activeSheet.rowHeights;
+
+    const scaledColWidths = useMemo(() => {
+      const arr = new Array<number>(currentCols);
+      for (let i = 0; i < currentCols; i++) {
+        const base = sheetColWidths?.[i];
+        arr[i] = typeof base === 'number' && base > 0 ? Math.round(base * zoomScale) : scaledCellWidth;
+      }
+      return arr;
+    }, [currentCols, sheetColWidths, zoomScale, scaledCellWidth]);
+
+    const colOffsets = useMemo(() => {
+      const offs = new Array<number>(currentCols + 1);
+      offs[0] = 0;
+      for (let i = 0; i < currentCols; i++) {
+        offs[i + 1] = offs[i] + scaledColWidths[i];
+      }
+      return offs;
+    }, [currentCols, scaledColWidths]);
+
+    const scaledRowHeights = useMemo(() => {
+      const arr = new Array<number>(currentRows);
+      for (let i = 0; i < currentRows; i++) {
+        const base = sheetRowHeights?.[i + 1];
+        arr[i] = typeof base === 'number' && base > 0 ? Math.round(base * zoomScale) : scaledCellHeight;
+      }
+      return arr;
+    }, [currentRows, sheetRowHeights, zoomScale, scaledCellHeight]);
+
+    const rowOffsets = useMemo(() => {
+      const offs = new Array<number>(currentRows + 1);
+      offs[0] = 0;
+      for (let i = 0; i < currentRows; i++) {
+        offs[i + 1] = offs[i] + scaledRowHeights[i];
+      }
+      return offs;
+    }, [currentRows, scaledRowHeights]);
+
+    // Recompute visible col/row windows when viewport, zoom, sizes, or row/col counts change
     useEffect(() => {
-      const visibleColsCount = Math.max(1, Math.ceil(gridSize.width / scaledCellWidth));
-      const startCol = Math.max(0, Math.floor(scrollXRef.current / scaledCellWidth) - OVERSCAN_COLS);
-      const endCol = Math.min(currentCols - 1, startCol + visibleColsCount + OVERSCAN_COLS * 2);
+      const nextColWin = computeVisibleOffsetWindow(
+        colOffsets,
+        scrollXRef.current,
+        gridSize.width,
+        currentCols,
+        OVERSCAN_COLS
+      );
       setColWindow((prev) =>
-        prev.start === startCol && prev.end === endCol ? prev : { start: startCol, end: endCol }
+        prev.start === nextColWin.start && prev.end === nextColWin.end ? prev : nextColWin
       );
 
-      const visibleRowsCount = Math.max(1, Math.ceil(gridSize.height / scaledCellHeight));
-      const startRow = Math.max(0, Math.floor(scrollYRef.current / scaledCellHeight) - OVERSCAN_ROWS);
-      const endRow = Math.min(currentRows - 1, startRow + visibleRowsCount + OVERSCAN_ROWS * 2);
-      setRowWindow((prev) =>
-        prev.start === startRow && prev.end === endRow ? prev : { start: startRow, end: endRow }
+      const nextRowWin = computeVisibleOffsetWindow(
+        rowOffsets,
+        scrollYRef.current,
+        gridSize.height,
+        currentRows,
+        OVERSCAN_ROWS
       );
-    }, [gridSize.width, gridSize.height, scaledCellWidth, scaledCellHeight, currentCols, currentRows]);
+      setRowWindow((prev) =>
+        prev.start === nextRowWin.start && prev.end === nextRowWin.end ? prev : nextRowWin
+      );
+    }, [gridSize.width, gridSize.height, colOffsets, rowOffsets, currentCols, currentRows]);
 
     // Persist workbook (memory immediate, localStorage debounced 300ms)
     useEffect(() => {
@@ -1337,10 +1577,68 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       }
     }, [sheets, activeSheetId, zoom, themeMode, persistKey, onSheetsChange]);
 
-    // Handle Web mouseup to finalize drag selection or Excel-style border drag-to-move
+    // Handle Web mousemove & mouseup to finalize drag selection, border drag-to-move, and col/row resize
     useEffect(() => {
       if (Platform.OS !== 'web') return;
       const g = globalThis as any;
+
+      const onMouseMove = (e: any) => {
+        const drag = moveDragRef.current;
+        if (!drag) return;
+        const st = stateRef.current;
+
+        if (drag.kind === 'col-resize') {
+          const z = st.zoomScale || 1;
+          const nextW = Math.round(
+            Math.max(44, Math.min(640, drag.startWidth + (e.clientX - drag.startX) / z))
+          );
+          if (nextW !== drag.currentWidth) {
+            drag.currentWidth = nextW;
+          }
+          const colStart = st.colOffsets[drag.colIndex] ?? 0;
+          const pos = Math.max(20, colStart + Math.round(drag.currentWidth * z) - scrollXRef.current);
+          setResizeGuide({ kind: 'col', pos, sizePx: drag.currentWidth });
+        } else if (drag.kind === 'row-resize') {
+          const z = st.zoomScale || 1;
+          const nextH = Math.round(
+            Math.max(24, Math.min(320, drag.startHeight + (e.clientY - drag.startY) / z))
+          );
+          if (nextH !== drag.currentHeight) {
+            drag.currentHeight = nextH;
+          }
+          const rowStart = st.rowOffsets[drag.rowNum - 1] ?? 0;
+          const pos = Math.max(
+            st.scaledCellHeight + 12,
+            rowStart + Math.round(drag.currentHeight * z) - scrollYRef.current + st.scaledCellHeight
+          );
+          setResizeGuide({ kind: 'row', pos, sizePx: drag.currentHeight });
+        } else if (drag.kind === 'col') {
+          const rect = gridRightPaneRef.current?.getBoundingClientRect?.();
+          if (rect) {
+            const relX = e.clientX - rect.left + scrollXRef.current;
+            const hoverCol = findOffsetIndex(st.colOffsets, relX);
+            const maxStart = Math.max(0, st.currentCols - drag.count);
+            const clamped = Math.max(0, Math.min(maxStart, hoverCol));
+            if (clamped !== drag.destCol) {
+              drag.destCol = clamped;
+              setDropColTarget(clamped);
+            }
+          }
+        } else if (drag.kind === 'row') {
+          const rect = gridRightPaneRef.current?.getBoundingClientRect?.();
+          if (rect) {
+            const relY = e.clientY - (rect.top + st.scaledCellHeight) + scrollYRef.current;
+            const hoverRow = findOffsetIndex(st.rowOffsets, relY) + 1;
+            const maxStart = Math.max(1, st.currentRows - drag.count + 1);
+            const clamped = Math.max(1, Math.min(maxStart, hoverRow));
+            if (clamped !== drag.destRow) {
+              drag.destRow = clamped;
+              setDropRowTarget(clamped);
+            }
+          }
+        }
+      };
+
       const onMouseUp = () => {
         if (moveDragRef.current) {
           const drag = moveDragRef.current;
@@ -1348,6 +1646,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           setDropPreviewBounds(null);
           setDropRowTarget(null);
           setDropColTarget(null);
+          setResizeGuide(null);
           suppressNextPressRef.current = true;
           setTimeout(() => {
             suppressNextPressRef.current = false;
@@ -1365,6 +1664,14 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             if (drag.destCol !== drag.startCol) {
               stateRef.current.commitColBlockMove(drag.startCol, drag.count, drag.destCol);
             }
+          } else if (drag.kind === 'col-resize') {
+            if (drag.currentWidth !== drag.startWidth) {
+              stateRef.current.setColWidthsBase([drag.colIndex], drag.currentWidth);
+            }
+          } else if (drag.kind === 'row-resize') {
+            if (drag.currentHeight !== drag.startHeight) {
+              stateRef.current.setRowHeightsBase([drag.rowNum], drag.currentHeight);
+            }
           }
           return;
         }
@@ -1372,6 +1679,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         if (isDraggingRef.current) {
           isDraggingRef.current = false;
           rowDragAnchorRef.current = null;
+          colDragAnchorRef.current = null;
           if (dragMovedRef.current) {
             suppressNextPressRef.current = true;
             setTimeout(() => {
@@ -1382,8 +1690,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           lastDragHoverRef.current = null;
         }
       };
+      g.addEventListener?.('mousemove', onMouseMove);
       g.addEventListener?.('mouseup', onMouseUp);
       return () => {
+        g.removeEventListener?.('mousemove', onMouseMove);
         g.removeEventListener?.('mouseup', onMouseUp);
       };
     }, []);
@@ -1413,12 +1723,24 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       }
     }, [selectedCell, selectionEnd, isNameBoxFocused]);
 
-    // Cross-sheet map for formulas like =Sheet2!A1
+    // Cross-sheet map for formulas like =Sheet2!A1 (stabilized by sheet name + data ref so cursor moves do not recompute 2000+ cells)
+    const prevSheetsByNameRef = useRef<{
+      sigs: Array<{ name: string; data: CellGrid }>;
+      map: Record<string, CellGrid>;
+    }>({ sigs: [], map: {} });
     const sheetsByName = useMemo(() => {
+      const prev = prevSheetsByNameRef.current;
+      const same =
+        prev.sigs.length === sheets.length &&
+        sheets.every((s, idx) => prev.sigs[idx].name === s.name && prev.sigs[idx].data === s.data);
+      if (same) return prev.map;
       const map: Record<string, CellGrid> = {};
+      const sigs: Array<{ name: string; data: CellGrid }> = [];
       for (const s of sheets) {
         map[s.name] = s.data;
+        sigs.push({ name: s.name, data: s.data });
       }
+      prevSheetsByNameRef.current = { sigs, map };
       return map;
     }, [sheets]);
 
@@ -1427,6 +1749,12 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       if (!enableFormulas) return data;
       return computeSheetValues(data, sheetsByName, activeSheet.name);
     }, [enableFormulas, data, sheetsByName, activeSheet.name]);
+    const latestDataRef = useRef<CellGrid>(data);
+    const latestComputedRef = useRef<Record<string, string>>(computedValues);
+    const onSelectCellRef = useRef(onSelectCell);
+    latestDataRef.current = data;
+    latestComputedRef.current = computedValues;
+    onSelectCellRef.current = onSelectCell;
 
     const selectionBounds = useMemo(
       () => getSelectionBounds(selectedCell, selectionEnd),
@@ -1503,7 +1831,12 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             ...prev,
             [sheetId]: [
               ...stack.slice(-49),
-              { data: { ...snapshot.data }, formats: { ...snapshot.formats } },
+              {
+                data: { ...snapshot.data },
+                formats: { ...snapshot.formats },
+                colWidths: snapshot.colWidths ? { ...snapshot.colWidths } : undefined,
+                rowHeights: snapshot.rowHeights ? { ...snapshot.rowHeights } : undefined,
+              },
             ],
           };
         });
@@ -1518,7 +1851,12 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           prevSheets.map((s) => {
             if (s.id !== activeSheetId) return s;
             if (recordUndo) {
-              pushUndoSnapshot(s.id, { data: s.data, formats: s.formats });
+              pushUndoSnapshot(s.id, {
+                data: s.data,
+                formats: s.formats,
+                colWidths: s.colWidths,
+                rowHeights: s.rowHeights,
+              });
             }
             const next = updater(s);
             if (onChange && (next.data !== s.data || next.formats !== s.formats)) {
@@ -1574,43 +1912,55 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         const parsed = parseCellId(cellId);
         if (!parsed) return;
 
-        // Vertical scroll check: only scroll if target row is near/outside viewport
+        // Vertical scroll check: respects custom rowHeights
         const rowIndex = Math.max(0, Math.min(currentRows - 1, parsed.row - 1));
-        const targetTop = rowIndex * scaledCellHeight;
-        const targetBottom = targetTop + scaledCellHeight;
+        const targetTop = rowOffsets[rowIndex] ?? 0;
+        const rowH = scaledRowHeights[rowIndex] ?? scaledCellHeight;
+        const targetBottom = targetTop + rowH;
         const curY = scrollYRef.current;
-        const viewH = gridSize.height - scaledCellHeight;
+        const viewH = Math.max(40, gridSize.height - scaledCellHeight);
 
         if (targetTop < curY || targetBottom > curY + viewH) {
-          const nextY = targetTop < curY ? targetTop : Math.max(0, targetBottom - viewH + scaledCellHeight);
+          const nextY = targetTop < curY ? targetTop : Math.max(0, targetBottom - viewH + rowH);
           scrollYRef.current = nextY;
           flatListRef.current?.scrollToOffset({ offset: nextY, animated: false });
           rowHeaderScrollRef.current?.scrollTo({ y: nextY, animated: false });
 
-          const visibleRowsCount = Math.max(1, Math.ceil(gridSize.height / scaledCellHeight));
-          const startRow = Math.max(0, Math.floor(nextY / scaledCellHeight) - OVERSCAN_ROWS);
-          const endRow = Math.min(currentRows - 1, startRow + visibleRowsCount + OVERSCAN_ROWS * 2);
-          setRowWindow({ start: startRow, end: endRow });
+          setRowWindow(
+            computeVisibleOffsetWindow(rowOffsets, nextY, gridSize.height, currentRows, OVERSCAN_ROWS)
+          );
         }
 
-        // Horizontal scroll check
-        const targetLeft = parsed.colIndex * scaledCellWidth;
-        const targetRight = targetLeft + scaledCellWidth;
+        // Horizontal scroll check: respects custom colWidths
+        const colIdx = Math.max(0, Math.min(currentCols - 1, parsed.colIndex));
+        const targetLeft = colOffsets[colIdx] ?? 0;
+        const colW = scaledColWidths[colIdx] ?? scaledCellWidth;
+        const targetRight = targetLeft + colW;
         const curX = scrollXRef.current;
         const viewW = gridSize.width;
 
         if (targetLeft < curX || targetRight > curX + viewW) {
-          const nextX = targetLeft < curX ? targetLeft : Math.max(0, targetRight - viewW + scaledCellWidth);
+          const nextX = targetLeft < curX ? targetLeft : Math.max(0, targetRight - viewW + colW);
           scrollXRef.current = nextX;
           horizontalScrollRef.current?.scrollTo({ x: nextX, animated: false });
 
-          const visibleColsCount = Math.max(1, Math.ceil(viewW / scaledCellWidth));
-          const startCol = Math.max(0, Math.floor(nextX / scaledCellWidth) - OVERSCAN_COLS);
-          const endCol = Math.min(currentCols - 1, startCol + visibleColsCount + OVERSCAN_COLS * 2);
-          setColWindow({ start: startCol, end: endCol });
+          setColWindow(
+            computeVisibleOffsetWindow(colOffsets, nextX, viewW, currentCols, OVERSCAN_COLS)
+          );
         }
       },
-      [currentRows, currentCols, scaledCellHeight, scaledCellWidth, gridSize.height, gridSize.width]
+      [
+        currentRows,
+        currentCols,
+        scaledCellHeight,
+        scaledCellWidth,
+        rowOffsets,
+        scaledRowHeights,
+        colOffsets,
+        scaledColWidths,
+        gridSize.height,
+        gridSize.width,
+      ]
     );
 
     const selectCellTarget = useCallback(
@@ -1623,13 +1973,13 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         if (shouldScroll) {
           scrollToCellIfNeeded(cellId);
         }
-        if (onSelectCell) {
-          const raw = data[cellId] || '';
-          const comp = computedValues[cellId] ?? raw;
-          onSelectCell(cellId, raw, comp);
+        if (onSelectCellRef.current) {
+          const raw = latestDataRef.current[cellId] || '';
+          const comp = latestComputedRef.current[cellId] ?? raw;
+          onSelectCellRef.current(cellId, raw, comp);
         }
       },
-      [updateActiveSheet, scrollToCellIfNeeded, onSelectCell, data, computedValues]
+      [updateActiveSheet, scrollToCellIfNeeded]
     );
 
     const handleUndo = useCallback(() => {
@@ -1642,15 +1992,31 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         ...prev,
         [activeSheetId]: [
           ...(prev[activeSheetId] || []),
-          { data: { ...data }, formats: { ...formats } },
+          {
+            data: { ...data },
+            formats: { ...formats },
+            colWidths: activeSheet.colWidths ? { ...activeSheet.colWidths } : undefined,
+            rowHeights: activeSheet.rowHeights ? { ...activeSheet.rowHeights } : undefined,
+          },
         ],
       }));
       updateActiveSheet((s) => ({
         ...s,
         data: previous.data,
         formats: previous.formats,
+        colWidths: previous.colWidths,
+        rowHeights: previous.rowHeights,
       }));
-    }, [commitPendingEdits, undoMap, activeSheetId, data, formats, updateActiveSheet]);
+    }, [
+      commitPendingEdits,
+      undoMap,
+      activeSheetId,
+      data,
+      formats,
+      activeSheet.colWidths,
+      activeSheet.rowHeights,
+      updateActiveSheet,
+    ]);
 
     const handleRedo = useCallback(() => {
       commitPendingEdits();
@@ -1662,15 +2028,31 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         ...prev,
         [activeSheetId]: [
           ...(prev[activeSheetId] || []),
-          { data: { ...data }, formats: { ...formats } },
+          {
+            data: { ...data },
+            formats: { ...formats },
+            colWidths: activeSheet.colWidths ? { ...activeSheet.colWidths } : undefined,
+            rowHeights: activeSheet.rowHeights ? { ...activeSheet.rowHeights } : undefined,
+          },
         ],
       }));
       updateActiveSheet((s) => ({
         ...s,
         data: next.data,
         formats: next.formats,
+        colWidths: next.colWidths,
+        rowHeights: next.rowHeights,
       }));
-    }, [commitPendingEdits, redoMap, activeSheetId, data, formats, updateActiveSheet]);
+    }, [
+      commitPendingEdits,
+      redoMap,
+      activeSheetId,
+      data,
+      formats,
+      activeSheet.colWidths,
+      activeSheet.rowHeights,
+      updateActiveSheet,
+    ]);
 
     // --- Add Rows & Columns ---
 
@@ -1739,7 +2121,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       menuItemPosRef.current = {};
       menuSubGridYRef.current = 0;
       if (contextMenu) {
-        setMenuFocusIdx(0);
+        setMenuFocusIdx(-1);
         return;
       }
       if (activePopover === 'sheetList') {
@@ -1751,9 +2133,9 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         const idx = ZOOM_LEVELS.indexOf(zoom as any);
         setMenuFocusIdx(idx >= 0 ? idx : 2);
       } else if (activePopover !== 'none') {
-        setMenuFocusIdx(0);
+        setMenuFocusIdx(-1);
       }
-    }, [activePopover, contextMenu]); // eslint-disable-line react-hooks/exhaustive-deps
+    }, [activePopover, contextMenu, importOpenMenu]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // Global Web keyboard controller for all open dropdowns & context menus
     useEffect(() => {
@@ -1766,6 +2148,15 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         if (!ctrl) return;
 
         const key: string = e.key;
+        const activeEl = g.document?.activeElement;
+        const activeTag = activeEl?.tagName?.toUpperCase?.();
+        const isTypingInInput =
+          activeTag === 'INPUT' ||
+          activeTag === 'TEXTAREA' ||
+          activeTag === 'SELECT' ||
+          Boolean(activeEl?.isContentEditable);
+        if (isTypingInInput && key !== 'Escape') return;
+
         const total = ctrl.actions.length;
         const cols = ctrl.cols || 1;
 
@@ -1777,6 +2168,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         }
 
         if (total === 0) {
+          if (activePopover === 'importModal') return;
           if (key === 'ArrowDown' || key === 'PageDown') {
             e.preventDefault();
             menuScrollRef.current?.scrollTo({
@@ -1793,20 +2185,25 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           return;
         }
 
-        const cur = Math.max(0, Math.min(total - 1, menuFocusIdxRef.current));
+        const rawCur = menuFocusIdxRef.current;
+        const cur = rawCur < 0 ? -1 : Math.min(total - 1, rawCur);
         let next = cur;
         let handled = false;
 
         if (key === 'ArrowDown') {
           handled = true;
-          if (cols === 1) {
+          if (cur < 0) {
+            next = 0;
+          } else if (cols === 1) {
             next = (cur + 1) % total;
           } else {
             next = cur + cols < total ? cur + cols : cur % cols;
           }
         } else if (key === 'ArrowUp') {
           handled = true;
-          if (cols === 1) {
+          if (cur < 0) {
+            next = total - 1;
+          } else if (cols === 1) {
             next = (cur - 1 + total) % total;
           } else if (cur - cols >= 0) {
             next = cur - cols;
@@ -1818,19 +2215,19 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         } else if (key === 'ArrowRight') {
           if (cols > 1) {
             handled = true;
-            next = (cur + 1) % total;
+            next = cur < 0 ? 0 : (cur + 1) % total;
           }
         } else if (key === 'ArrowLeft') {
           if (cols > 1) {
             handled = true;
-            next = (cur - 1 + total) % total;
+            next = cur < 0 ? total - 1 : (cur - 1 + total) % total;
           }
         } else if (key === 'PageDown') {
           handled = true;
-          next = Math.min(total - 1, cur + (cols > 1 ? cols * 3 : 6));
+          next = cur < 0 ? 0 : Math.min(total - 1, cur + (cols > 1 ? cols * 3 : 6));
         } else if (key === 'PageUp') {
           handled = true;
-          next = Math.max(0, cur - (cols > 1 ? cols * 3 : 6));
+          next = cur < 0 ? total - 1 : Math.max(0, cur - (cols > 1 ? cols * 3 : 6));
         } else if (key === 'Home') {
           handled = true;
           next = 0;
@@ -1838,9 +2235,11 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           handled = true;
           next = total - 1;
         } else if (key === 'Enter' || key === ' ') {
-          e.preventDefault();
-          e.stopPropagation();
-          ctrl.actions[cur]?.();
+          if (cur >= 0) {
+            e.preventDefault();
+            e.stopPropagation();
+            ctrl.actions[cur]?.();
+          }
           return;
         }
 
@@ -1868,22 +2267,32 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       }
       if (!tip || !targetEl?.getBoundingClientRect) {
         setTooltip(null);
+        setTooltipWidth(null);
         return;
       }
-      const btnRect = targetEl.getBoundingClientRect();
-      const rootRect = containerRef.current?.getBoundingClientRect?.() || {
-        left: 0,
-        top: 0,
-        width: 1000,
-      };
-      const localX = Math.max(
-        70,
-        Math.min((rootRect.width || 1000) - 90, btnRect.left - rootRect.left + btnRect.width / 2)
+      const initialRect = targetEl.getBoundingClientRect();
+      const estW = Math.min(
+        320,
+        Math.max(
+          72,
+          tip.label.length * 6.8 + (tip.shortcut ? tip.shortcut.length * 6.6 + 22 : 0) + 24
+        )
       );
-      const localY = btnRect.bottom - rootRect.top + 6;
       tooltipTimerRef.current = setTimeout(() => {
-        setTooltip({ label: tip.label, shortcut: tip.shortcut, x: localX, y: localY });
-      }, 180);
+        const g = globalThis as any;
+        const winH = g.window?.innerHeight || 800;
+        const btnRect =
+          targetEl?.isConnected !== false && targetEl?.getBoundingClientRect
+            ? targetEl.getBoundingClientRect()
+            : initialRect;
+        const centerX = btnRect.left + btnRect.width / 2;
+        const top =
+          btnRect.bottom + 6 <= winH - 36
+            ? btnRect.bottom + 6
+            : Math.max(8, btnRect.top - 34);
+        setTooltipWidth(null);
+        setTooltip({ label: tip.label, shortcut: tip.shortcut, x: centerX, y: top, estW });
+      }, 160);
     }, []);
 
     // --- Clipboard (Cut / Copy / Paste / Paste Values) ---
@@ -2034,13 +2443,22 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         updateActiveSheet((s) => {
           const totalR = s.rowCount ?? rows;
           const totalC = s.colCount ?? defaultColCount;
-          const res = moveRowsInGrid(s.data, s.formats, totalR, startRow, count, destRow);
+          const res = moveRowsInGrid(
+            s.data,
+            s.formats,
+            totalR,
+            startRow,
+            count,
+            destRow,
+            s.rowHeights
+          );
           const lastCol = colIndexToLetter(totalC - 1);
           const newEndRow = res.newStartRow + count - 1;
           return {
             ...s,
             data: res.data,
             formats: res.formats,
+            rowHeights: res.rowHeights,
             selectedCell: `A${res.newStartRow}`,
             selectionEnd: `${lastCol}${newEndRow}`,
           };
@@ -2056,19 +2474,167 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         updateActiveSheet((s) => {
           const totalR = s.rowCount ?? rows;
           const totalC = s.colCount ?? defaultColCount;
-          const res = moveColsInGrid(s.data, s.formats, totalC, startCol, count, destCol);
+          const res = moveColsInGrid(
+            s.data,
+            s.formats,
+            totalC,
+            startCol,
+            count,
+            destCol,
+            s.colWidths
+          );
           const startL = colIndexToLetter(res.newStartCol);
           const endL = colIndexToLetter(res.newStartCol + count - 1);
           return {
             ...s,
             data: res.data,
             formats: res.formats,
+            colWidths: res.colWidths,
             selectedCell: `${startL}1`,
             selectionEnd: `${endL}${totalR}`,
           };
         }, true);
       },
       [readOnly, commitPendingEdits, updateActiveSheet, rows, defaultColCount]
+    );
+
+    // --- Column Width & Row Height Resize Helpers ---
+
+    const setColWidthsBase = useCallback(
+      (colIndices: number[], baseWidth: number | null) => {
+        if (readOnly || colIndices.length === 0) return;
+        const clamped = baseWidth === null ? null : Math.round(Math.max(44, Math.min(640, baseWidth)));
+        updateActiveSheet((s) => {
+          const nextWidths = { ...(s.colWidths || {}) };
+          for (const cIdx of colIndices) {
+            if (clamped === null || clamped === cellWidth) {
+              delete nextWidths[cIdx];
+            } else {
+              nextWidths[cIdx] = clamped;
+            }
+          }
+          return {
+            ...s,
+            colWidths: Object.keys(nextWidths).length > 0 ? nextWidths : undefined,
+          };
+        }, true);
+      },
+      [readOnly, cellWidth, updateActiveSheet]
+    );
+
+    const setRowHeightsBase = useCallback(
+      (rowNums: number[], baseHeight: number | null) => {
+        if (readOnly || rowNums.length === 0) return;
+        const clamped = baseHeight === null ? null : Math.round(Math.max(24, Math.min(320, baseHeight)));
+        updateActiveSheet((s) => {
+          const nextHeights = { ...(s.rowHeights || {}) };
+          for (const rNum of rowNums) {
+            if (clamped === null || clamped === cellHeight) {
+              delete nextHeights[rNum];
+            } else {
+              nextHeights[rNum] = clamped;
+            }
+          }
+          return {
+            ...s,
+            rowHeights: Object.keys(nextHeights).length > 0 ? nextHeights : undefined,
+          };
+        }, true);
+      },
+      [readOnly, cellHeight, updateActiveSheet]
+    );
+
+    const computeAutoFitColWidth = useCallback(
+      (colIdx: number): number => {
+        const colLetter = colIndexToLetter(colIdx);
+        let maxPx = Math.max(64, colLetter.length * 10 + 36);
+        for (const [key, raw] of Object.entries(data)) {
+          if (!raw) continue;
+          const p = parseCellId(key);
+          if (!p || p.colIndex !== colIdx) continue;
+          const fmt = formats[key];
+          const comp = computedValues[key] ?? raw;
+          const text = comp ? formatDisplayValue(comp, fmt) : '';
+          if (!text) continue;
+          const fontBoost = (fmt?.fontSize ?? 10) / 10;
+          const boldBoost = fmt?.bold ? 1.08 : 1;
+          const est = Math.round(text.length * 7.8 * fontBoost * boldBoost + 24);
+          if (est > maxPx) maxPx = est;
+        }
+        return Math.max(56, Math.min(480, maxPx));
+      },
+      [data, formats, computedValues]
+    );
+
+    const handleAutoFitCols = useCallback(
+      (colIndices: number[]) => {
+        if (readOnly || colIndices.length === 0) return;
+        updateActiveSheet((s) => {
+          const nextWidths = { ...(s.colWidths || {}) };
+          for (const cIdx of colIndices) {
+            nextWidths[cIdx] = computeAutoFitColWidth(cIdx);
+          }
+          return { ...s, colWidths: nextWidths };
+        }, true);
+      },
+      [readOnly, computeAutoFitColWidth, updateActiveSheet]
+    );
+
+    const handleStartColResize = useCallback(
+      (colIndex: number, clientX: number) => {
+        if (readOnly) return;
+        commitPendingEdits();
+        setContextMenu(null);
+        const startWidth = activeSheet.colWidths?.[colIndex] ?? cellWidth;
+        moveDragRef.current = {
+          kind: 'col-resize',
+          colIndex,
+          startX: clientX,
+          startWidth,
+          currentWidth: startWidth,
+        };
+        const z = zoom / 100;
+        const pos = Math.max(
+          20,
+          (colOffsets[colIndex] ?? 0) + Math.round(startWidth * z) - scrollXRef.current
+        );
+        setResizeGuide({ kind: 'col', pos, sizePx: startWidth });
+      },
+      [readOnly, commitPendingEdits, activeSheet.colWidths, cellWidth, zoom, colOffsets]
+    );
+
+    const handleStartRowResize = useCallback(
+      (rowNum: number, clientY: number) => {
+        if (readOnly) return;
+        commitPendingEdits();
+        setContextMenu(null);
+        const startHeight = activeSheet.rowHeights?.[rowNum] ?? cellHeight;
+        moveDragRef.current = {
+          kind: 'row-resize',
+          rowNum,
+          startY: clientY,
+          startHeight,
+          currentHeight: startHeight,
+        };
+        const z = zoom / 100;
+        const pos = Math.max(
+          scaledCellHeight + 12,
+          (rowOffsets[rowNum - 1] ?? 0) +
+            Math.round(startHeight * z) -
+            scrollYRef.current +
+            scaledCellHeight
+        );
+        setResizeGuide({ kind: 'row', pos, sizePx: startHeight });
+      },
+      [
+        readOnly,
+        commitPendingEdits,
+        activeSheet.rowHeights,
+        cellHeight,
+        zoom,
+        scaledCellHeight,
+        rowOffsets,
+      ]
     );
 
     // --- Row / Col Insert, Delete, Clear, Sort, Stats ---
@@ -2078,7 +2644,14 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         if (readOnly) return;
         commitPendingEdits();
         updateActiveSheet((s) => {
-          const res = insertRowsInGrid(s.data, s.formats, s.rowCount ?? rows, atRow1Based, count);
+          const res = insertRowsInGrid(
+            s.data,
+            s.formats,
+            s.rowCount ?? rows,
+            atRow1Based,
+            count,
+            s.rowHeights
+          );
           return { ...s, ...res };
         }, true);
       },
@@ -2092,7 +2665,14 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         updateActiveSheet((s) => {
           const totalR = s.rowCount ?? rows;
           if (totalR <= 1) return s;
-          const res = deleteRowsInGrid(s.data, s.formats, totalR, startRow1Based, count);
+          const res = deleteRowsInGrid(
+            s.data,
+            s.formats,
+            totalR,
+            startRow1Based,
+            count,
+            s.rowHeights
+          );
           const safeRow = Math.min(startRow1Based, res.rowCount);
           const col = selectedParsed?.col || 'A';
           return {
@@ -2116,7 +2696,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             s.formats,
             s.colCount ?? defaultColCount,
             atCol0Based,
-            count
+            count,
+            s.colWidths
           );
           return { ...s, ...res };
         }, true);
@@ -2131,7 +2712,14 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         updateActiveSheet((s) => {
           const totalC = s.colCount ?? defaultColCount;
           if (totalC <= 1) return s;
-          const res = deleteColsInGrid(s.data, s.formats, totalC, startCol0Based, count);
+          const res = deleteColsInGrid(
+            s.data,
+            s.formats,
+            totalC,
+            startCol0Based,
+            count,
+            s.colWidths
+          );
           const safeCol = colIndexToLetter(Math.min(startCol0Based, res.colCount - 1));
           const row = selectedParsed?.row || 1;
           return {
@@ -2188,6 +2776,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       currentRows,
       currentCols,
       colLetters,
+      colOffsets,
+      rowOffsets,
+      zoomScale,
+      scaledCellHeight,
       activePopover,
       commitPendingEdits,
       selectCellTarget,
@@ -2197,6 +2789,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       commitCellRangeMove,
       commitRowBlockMove,
       commitColBlockMove,
+      setColWidthsBase,
+      setRowHeightsBase,
     });
     stateRef.current = {
       editingCell,
@@ -2208,6 +2802,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       currentRows,
       currentCols,
       colLetters,
+      colOffsets,
+      rowOffsets,
+      zoomScale,
+      scaledCellHeight,
       activePopover,
       commitPendingEdits,
       selectCellTarget,
@@ -2217,6 +2815,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       commitCellRangeMove,
       commitRowBlockMove,
       commitColBlockMove,
+      setColWidthsBase,
+      setRowHeightsBase,
     };
 
     const handleCellMouseDown = useCallback(
@@ -2365,14 +2965,13 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       if (typeof px !== 'number' || typeof py !== 'number') return;
 
       const origin = gridPaneOriginRef.current;
-      const cellW = scaledCellWidthRef.current || 100;
       const cellH = scaledCellHeightRef.current || 36;
       const st = stateRef.current;
 
       const relX = px - origin.x + scrollXRef.current;
       const relY = py - (origin.y + cellH) + scrollYRef.current;
-      const colIdx = Math.max(0, Math.min(st.currentCols - 1, Math.floor(relX / cellW)));
-      const rowNum = Math.max(1, Math.min(st.currentRows, Math.floor(relY / cellH) + 1));
+      const colIdx = findOffsetIndex(st.colOffsets, relX);
+      const rowNum = findOffsetIndex(st.rowOffsets, relY) + 1;
       const hoverCellId = `${colIndexToLetter(colIdx)}${rowNum}`;
 
       if (hoverCellId === lastDragHoverRef.current) return;
@@ -2386,21 +2985,40 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       }));
     }, []);
 
-    const handleRowMouseDown = useCallback((rowNum: number, startMove: boolean) => {
-      const st = stateRef.current;
-      setContextMenu(null);
-      if (startMove && !st.readOnly && st.selectionBounds) {
-        const count = st.selectionBounds.maxRow - st.selectionBounds.minRow + 1;
-        moveDragRef.current = {
-          kind: 'row',
-          startRow: st.selectionBounds.minRow,
-          count,
-          destRow: st.selectionBounds.minRow,
-        };
-        setDropRowTarget(st.selectionBounds.minRow);
-        suppressNextPressRef.current = true;
-      }
-    }, []);
+    const handleRowMouseDown = useCallback(
+      (rowNum: number, startMove: boolean, shiftKey = false) => {
+        const st = stateRef.current;
+        setContextMenu(null);
+        if (startMove && !st.readOnly && st.selectionBounds) {
+          const count = st.selectionBounds.maxRow - st.selectionBounds.minRow + 1;
+          moveDragRef.current = {
+            kind: 'row',
+            startRow: st.selectionBounds.minRow,
+            count,
+            destRow: st.selectionBounds.minRow,
+          };
+          setDropRowTarget(st.selectionBounds.minRow);
+          suppressNextPressRef.current = true;
+          return;
+        }
+        if (shiftKey) {
+          const anchorRow = rowDragAnchorRef.current ?? st.selectionBounds?.minRow ?? rowNum;
+          const firstCol = st.colLetters[0] || 'A';
+          const lastCol = st.colLetters[st.colLetters.length - 1] || 'Z';
+          st.updateActiveSheet((s) => ({
+            ...s,
+            selectedCell: `${firstCol}${Math.min(anchorRow, rowNum)}`,
+            selectionEnd: `${lastCol}${Math.max(anchorRow, rowNum)}`,
+          }));
+          suppressNextPressRef.current = true;
+          return;
+        }
+        isDraggingRef.current = true;
+        rowDragAnchorRef.current = rowNum;
+        dragMovedRef.current = false;
+      },
+      []
+    );
 
     const handleRowMouseEnter = useCallback((rowNum: number) => {
       if (moveDragRef.current && moveDragRef.current.kind === 'row') {
@@ -2411,24 +3029,56 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           drag.destRow = clamped;
           setDropRowTarget(clamped);
         }
+        return;
+      }
+      if (isDraggingRef.current && rowDragAnchorRef.current !== null) {
+        const anchorRow = rowDragAnchorRef.current;
+        const st = stateRef.current;
+        const firstCol = st.colLetters[0] || 'A';
+        const lastCol = st.colLetters[st.colLetters.length - 1] || 'Z';
+        dragMovedRef.current = true;
+        st.updateActiveSheet((s) => ({
+          ...s,
+          selectedCell: `${firstCol}${Math.min(anchorRow, rowNum)}`,
+          selectionEnd: `${lastCol}${Math.max(anchorRow, rowNum)}`,
+        }));
       }
     }, []);
 
-    const handleColMouseDown = useCallback((colIndex: number, startMove: boolean) => {
-      const st = stateRef.current;
-      setContextMenu(null);
-      if (startMove && !st.readOnly && st.selectionBounds) {
-        const count = st.selectionBounds.maxCol - st.selectionBounds.minCol + 1;
-        moveDragRef.current = {
-          kind: 'col',
-          startCol: st.selectionBounds.minCol,
-          count,
-          destCol: st.selectionBounds.minCol,
-        };
-        setDropColTarget(st.selectionBounds.minCol);
-        suppressNextPressRef.current = true;
-      }
-    }, []);
+    const handleColMouseDown = useCallback(
+      (colIndex: number, startMove: boolean, shiftKey = false) => {
+        const st = stateRef.current;
+        setContextMenu(null);
+        if (startMove && !st.readOnly && st.selectionBounds) {
+          const count = st.selectionBounds.maxCol - st.selectionBounds.minCol + 1;
+          moveDragRef.current = {
+            kind: 'col',
+            startCol: st.selectionBounds.minCol,
+            count,
+            destCol: st.selectionBounds.minCol,
+          };
+          setDropColTarget(st.selectionBounds.minCol);
+          suppressNextPressRef.current = true;
+          return;
+        }
+        if (shiftKey) {
+          const anchorCol = colDragAnchorRef.current ?? st.selectionBounds?.minCol ?? colIndex;
+          const minC = Math.min(anchorCol, colIndex);
+          const maxC = Math.max(anchorCol, colIndex);
+          st.updateActiveSheet((s) => ({
+            ...s,
+            selectedCell: `${colIndexToLetter(minC)}1`,
+            selectionEnd: `${colIndexToLetter(maxC)}${st.currentRows}`,
+          }));
+          suppressNextPressRef.current = true;
+          return;
+        }
+        isDraggingRef.current = true;
+        colDragAnchorRef.current = colIndex;
+        dragMovedRef.current = false;
+      },
+      []
+    );
 
     const handleColMouseEnter = useCallback((colIndex: number) => {
       if (moveDragRef.current && moveDragRef.current.kind === 'col') {
@@ -2439,6 +3089,19 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           drag.destCol = clamped;
           setDropColTarget(clamped);
         }
+        return;
+      }
+      if (isDraggingRef.current && colDragAnchorRef.current !== null) {
+        const anchorCol = colDragAnchorRef.current;
+        const st = stateRef.current;
+        const minC = Math.min(anchorCol, colIndex);
+        const maxC = Math.max(anchorCol, colIndex);
+        dragMovedRef.current = true;
+        st.updateActiveSheet((s) => ({
+          ...s,
+          selectedCell: `${colIndexToLetter(minC)}1`,
+          selectionEnd: `${colIndexToLetter(maxC)}${st.currentRows}`,
+        }));
       }
     }, []);
 
@@ -2644,27 +3307,56 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       stateRef.current.commitPendingEdits();
     }, []);
 
-    const handlePressColHeader = useCallback((col: string) => {
+    const handlePressColHeader = useCallback((col: string, shiftKey = false) => {
+      if (suppressNextPressRef.current) {
+        suppressNextPressRef.current = false;
+        return;
+      }
       const st = stateRef.current;
       st.commitPendingEdits();
-      st.updateActiveSheet((s) => ({
-        ...s,
-        selectedCell: `${col}1`,
-        selectionEnd: `${col}${st.currentRows}`,
-      }));
+      if (shiftKey && st.selectionBounds) {
+        const colIdx = colLetterToIndex(col);
+        const minC = Math.min(st.selectionBounds.minCol, colIdx);
+        const maxC = Math.max(st.selectionBounds.maxCol, colIdx);
+        st.updateActiveSheet((s) => ({
+          ...s,
+          selectedCell: `${colIndexToLetter(minC)}1`,
+          selectionEnd: `${colIndexToLetter(maxC)}${st.currentRows}`,
+        }));
+      } else {
+        st.updateActiveSheet((s) => ({
+          ...s,
+          selectedCell: `${col}1`,
+          selectionEnd: `${col}${st.currentRows}`,
+        }));
+      }
       st.focusGridContainer();
     }, []);
 
-    const handlePressRowHeader = useCallback((rowNum: number) => {
+    const handlePressRowHeader = useCallback((rowNum: number, shiftKey = false) => {
+      if (suppressNextPressRef.current) {
+        suppressNextPressRef.current = false;
+        return;
+      }
       const st = stateRef.current;
       st.commitPendingEdits();
       const firstCol = st.colLetters[0] || 'A';
       const lastCol = st.colLetters[st.colLetters.length - 1] || 'Z';
-      st.updateActiveSheet((s) => ({
-        ...s,
-        selectedCell: `${firstCol}${rowNum}`,
-        selectionEnd: `${lastCol}${rowNum}`,
-      }));
+      if (shiftKey && st.selectionBounds) {
+        const minR = Math.min(st.selectionBounds.minRow, rowNum);
+        const maxR = Math.max(st.selectionBounds.maxRow, rowNum);
+        st.updateActiveSheet((s) => ({
+          ...s,
+          selectedCell: `${firstCol}${minR}`,
+          selectionEnd: `${lastCol}${maxR}`,
+        }));
+      } else {
+        st.updateActiveSheet((s) => ({
+          ...s,
+          selectedCell: `${firstCol}${rowNum}`,
+          selectionEnd: `${lastCol}${rowNum}`,
+        }));
+      }
       st.focusGridContainer();
     }, []);
 
@@ -2698,63 +3390,688 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       [commitPendingEdits, selectedCell, currentRows, selectCellTarget, focusGridContainer]
     );
 
-    // --- Export CSV ---
+    // --- Export & Import Engine (CSV, TSV, AOA, Excel XML, Lossless JSON) ---
 
-    const generateCSV = useCallback(() => {
-      // Find max populated row & col so CSV isn't bloated with 1000 empty rows/cols
-      let maxR = 1;
-      let maxC = 1;
-      for (const key of Object.keys(data)) {
-        if (!data[key]) continue;
-        const p = parseCellId(key);
-        if (p) {
-          if (p.row > maxR) maxR = p.row;
-          if (p.colIndex + 1 > maxC) maxC = p.colIndex + 1;
+    const generateCSV = useCallback(
+      (options?: ExportDelimitedOptions) =>
+        exportDelimitedCSV(data, computedValues, options),
+      [data, computedValues]
+    );
+
+    const generateTSV = useCallback(
+      (options?: ExportDelimitedOptions) =>
+        exportDelimitedTSV(data, computedValues, options),
+      [data, computedValues]
+    );
+
+    const generateAOA = useCallback(
+      (options?: ExportAOAOptions) =>
+        sheetToAOA(data, computedValues, {
+          ...options,
+          rowCount: currentRows,
+          colCount: currentCols,
+        }),
+      [data, computedValues, currentRows, currentCols]
+    );
+
+    const generateWorkbookSnapshot = useCallback((): WorkbookExportData => {
+      return {
+        version: 1,
+        app: 'rn-bahi',
+        exportedAt: new Date().toISOString(),
+        activeSheetId: activeSheet.id,
+        sheets,
+      };
+    }, [sheets, activeSheet.id]);
+
+    const generateJSON = useCallback(
+      (pretty = true) => serializeWorkbookJSON(sheets, activeSheet.id, pretty),
+      [sheets, activeSheet.id]
+    );
+
+    const generateExcelXML = useCallback(() => {
+      const computedBySheetId: Record<string, Record<string, string>> = {};
+      for (const s of sheets) {
+        if (s.id === activeSheet.id) {
+          computedBySheetId[s.id] = computedValues;
+        } else if (enableFormulas) {
+          computedBySheetId[s.id] = computeSheetValues(s.data, sheetsByName, s.name);
+        } else {
+          computedBySheetId[s.id] = s.data;
         }
       }
-      const lines: string[] = [];
-      for (let r = 1; r <= maxR; r++) {
-        const rowVals: string[] = [];
-        for (let c = 0; c < maxC; c++) {
-          const col = colIndexToLetter(c);
-          const val = computedValues[`${col}${r}`] ?? data[`${col}${r}`] ?? '';
-          rowVals.push(
-            val.includes(',') || val.includes('"') || val.includes('\n')
-              ? `"${val.replace(/"/g, '""')}"`
-              : val
-          );
-        }
-        lines.push(rowVals.join(','));
-      }
-      return lines.join('\n');
-    }, [data, computedValues]);
+      return serializeWorkbookExcelXML(sheets, computedBySheetId);
+    }, [sheets, activeSheet.id, computedValues, enableFormulas, sheetsByName]);
 
-    const handleExportCSV = useCallback(() => {
-      commitPendingEdits();
-      const csv = generateCSV();
-      if (Platform.OS === 'web') {
+    const generateXLSX = useCallback(
+      (options?: ExportXLSXOptions): Uint8Array => {
+        const computedBySheetId: Record<string, Record<string, string>> = {};
+        for (const s of sheets) {
+          if (s.id === activeSheet.id) {
+            computedBySheetId[s.id] = computedValues;
+          } else if (enableFormulas) {
+            computedBySheetId[s.id] = computeSheetValues(s.data, sheetsByName, s.name);
+          } else {
+            computedBySheetId[s.id] = s.data;
+          }
+        }
+        return serializeWorkbookXLSX(sheets, computedBySheetId, options);
+      },
+      [sheets, activeSheet.id, computedValues, enableFormulas, sheetsByName]
+    );
+
+    const generatePDF = useCallback(
+      (options?: ExportPDFOptions): Uint8Array => {
+        const computedBySheetId: Record<string, Record<string, string>> = {};
+        for (const s of sheets) {
+          if (s.id === activeSheet.id) {
+            computedBySheetId[s.id] = computedValues;
+          } else if (enableFormulas) {
+            computedBySheetId[s.id] = computeSheetValues(s.data, sheetsByName, s.name);
+          } else {
+            computedBySheetId[s.id] = s.data;
+          }
+        }
+        return serializeWorkbookPDF(sheets, computedBySheetId, options);
+      },
+      [sheets, activeSheet.id, computedValues, enableFormulas, sheetsByName]
+    );
+
+    const triggerWebDownload = useCallback(
+      (content: string | Uint8Array, filename: string, mime: string): boolean => {
+        if (Platform.OS !== 'web') return false;
         try {
           const g = globalThis as any;
           const doc = g.document;
           if (doc && g.Blob && g.URL) {
-            const blob = new g.Blob([csv], { type: 'text/csv;charset=utf-8;' });
+            const blob = new g.Blob([content], { type: mime });
             const url = g.URL.createObjectURL(blob);
             const link = doc.createElement('a');
             link.href = url;
-            link.download = `${activeSheet.name || 'Sheet'}.csv`;
+            link.download = filename;
             doc.body.appendChild(link);
             link.click();
             doc.body.removeChild(link);
-            g.URL.revokeObjectURL(url);
-            return;
+            setTimeout(() => {
+              try {
+                g.URL.revokeObjectURL(url);
+              } catch {
+                // ignore
+              }
+            }, 1000);
+            return true;
           }
         } catch {
-          // Fall back to modal preview
+          // Fall back to preview modal
         }
+        return false;
+      },
+      []
+    );
+
+    const handleExportFormat = useCallback(
+      async (format: ExportFormat, forcePreview = false) => {
+        commitPendingEdits();
+        const safeName = (activeSheet.name || 'Sheet').replace(/[^a-zA-Z0-9_-]+/g, '_');
+        let content: string | Uint8Array = '';
+        let filename = `${safeName}.csv`;
+        let mime = 'text/csv;charset=utf-8;';
+        let title = `CSV Export (${activeSheet.name})`;
+
+        if (format === 'xlsx') {
+          content = generateXLSX();
+          filename = 'workbook.xlsx';
+          mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+          title = 'Excel Workbook (.xlsx)';
+        } else if (format === 'pdf') {
+          content = generatePDF({ title: activeSheet.name || 'rn-bahi Workbook' });
+          filename = `${safeName || 'workbook'}.pdf`;
+          mime = 'application/pdf';
+          title = `PDF Document (${activeSheet.name})`;
+        } else if (format === 'csv') {
+          content = generateCSV({ includeFormulas: false });
+          filename = `${safeName}.csv`;
+          mime = 'text/csv;charset=utf-8;';
+          title = `CSV Export (${activeSheet.name})`;
+        } else if (format === 'csv-formulas') {
+          content = generateCSV({ includeFormulas: true });
+          filename = `${safeName}-formulas.csv`;
+          mime = 'text/csv;charset=utf-8;';
+          title = `CSV Formulas (${activeSheet.name})`;
+        } else if (format === 'tsv') {
+          content = generateTSV({ includeFormulas: false });
+          filename = `${safeName}.tsv`;
+          mime = 'text/tab-separated-values;charset=utf-8;';
+          title = `TSV Export (${activeSheet.name})`;
+        } else if (format === 'excel-xml') {
+          content = generateExcelXML();
+          filename = 'workbook.xls';
+          mime = 'application/vnd.ms-excel;charset=utf-8;';
+          title = 'Excel Workbook (.xls XML)';
+        } else {
+          content = generateJSON(true);
+          filename = 'workbook.json';
+          mime = 'application/json;charset=utf-8;';
+          title = 'JSON Workbook (Lossless)';
+        }
+
+        const payload: ExportFilePayload = {
+          format,
+          content,
+          filename,
+          mimeType: mime,
+          sheetName: activeSheet.name,
+        };
+        onExport?.(payload);
+
+        if (!forcePreview && triggerWebDownload(content, filename, mime)) {
+          setActivePopover('none');
+          focusGridContainer();
+          return;
+        }
+
+        if (!forcePreview && onExportFile) {
+          try {
+            const handled = await onExportFile(payload);
+            if (handled === true) {
+              setActivePopover('none');
+              focusGridContainer();
+              return;
+            }
+          } catch {
+            // Fall through to preview modal
+          }
+        }
+
+        setCsvExportText(
+          typeof content === 'string'
+            ? content
+            : `${format === 'pdf' ? 'PDF document' : 'Excel workbook'} (${filename}, ${content.byteLength} bytes) ready.\n\nPass onExportFile on native mobile (e.g. expo-file-system + expo-sharing) or export from a browser to download binary files directly.`
+        );
+        setExportPreviewMeta({ title, filename, mime });
+        setExportCopyFeedback(false);
+        setActivePopover('csvModal');
+      },
+      [
+        commitPendingEdits,
+        activeSheet.name,
+        generateXLSX,
+        generatePDF,
+        generateCSV,
+        generateTSV,
+        generateExcelXML,
+        generateJSON,
+        onExport,
+        onExportFile,
+        triggerWebDownload,
+        focusGridContainer,
+      ]
+    );
+
+    const shiftSheetPayload = useCallback(
+      (
+        srcData: CellGrid,
+        srcFormats: CellFormatMap,
+        rowOffset: number,
+        colOffset: number
+      ): { data: CellGrid; formats: CellFormatMap; maxRow: number; maxCol: number } => {
+        const nextData: CellGrid = {};
+        const nextFormats: CellFormatMap = {};
+        let maxRow = Math.max(1, rowOffset + 1);
+        let maxCol = Math.max(1, colOffset + 1);
+
+        for (const [k, v] of Object.entries(srcData)) {
+          const p = parseCellId(k);
+          if (!p) continue;
+          const r = p.row + rowOffset;
+          const c = p.colIndex + colOffset;
+          const id = `${colIndexToLetter(c)}${r}`;
+          nextData[id] = v;
+          if (r > maxRow) maxRow = r;
+          if (c + 1 > maxCol) maxCol = c + 1;
+        }
+        for (const [k, fmt] of Object.entries(srcFormats)) {
+          const p = parseCellId(k);
+          if (!p) continue;
+          const r = p.row + rowOffset;
+          const c = p.colIndex + colOffset;
+          const id = `${colIndexToLetter(c)}${r}`;
+          nextFormats[id] = fmt;
+          if (r > maxRow) maxRow = r;
+          if (c + 1 > maxCol) maxCol = c + 1;
+        }
+        return { data: nextData, formats: nextFormats, maxRow, maxCol };
+      },
+      []
+    );
+
+    const applyGridToActiveSheet = useCallback(
+      (
+        importedData: CellGrid,
+        importedFormats: CellFormatMap,
+        neededRows: number,
+        neededCols: number,
+        options: ImportSheetOptions = {},
+        format: ImportFormat = 'csv'
+      ) => {
+        if (readOnly) return;
+        commitPendingEdits();
+        const startRow = Math.max(1, options.startRow ?? 1);
+        const startCol = Math.max(0, options.startCol ?? 0);
+        const shouldReplace =
+          options.replaceExisting ?? (startRow === 1 && startCol === 0);
+
+        updateActiveSheet((s) => {
+          const nextData = shouldReplace
+            ? { ...importedData }
+            : { ...s.data, ...importedData };
+          const nextFormats = shouldReplace
+            ? { ...importedFormats }
+            : { ...s.formats, ...importedFormats };
+          return {
+            ...s,
+            data: nextData,
+            formats: nextFormats,
+            rowCount: Math.max(s.rowCount ?? rows, neededRows),
+            colCount: Math.max(s.colCount ?? defaultColCount, neededCols),
+            selectedCell: shouldReplace ? 'A1' : `${colIndexToLetter(startCol)}${startRow}`,
+            selectionEnd: undefined,
+          };
+        }, true);
+
+        onImport?.({
+          format,
+          sheetCount: 1,
+          rowCount: neededRows,
+          colCount: neededCols,
+        });
+      },
+      [readOnly, commitPendingEdits, updateActiveSheet, rows, defaultColCount, onImport]
+    );
+
+    const applyParsedResult = useCallback(
+      (
+        parsed: ParsedSheetResult,
+        mode: ImportTargetMode,
+        sheetOpts: ImportSheetOptions = {},
+        appendWorkbook = false
+      ) => {
+        if (readOnly || parsed.sheets.length === 0) return;
+        commitPendingEdits();
+        const first = parsed.sheets[0];
+
+        if (mode === 'replace-sheet') {
+          applyGridToActiveSheet(
+            first.data,
+            first.formats || {},
+            first.rowCount,
+            first.colCount,
+            { replaceExisting: true },
+            parsed.format
+          );
+          return;
+        }
+
+        if (mode === 'append-sheet') {
+          const hasAnyExisting = Object.keys(activeSheet.data).some((k) => Boolean(activeSheet.data[k]));
+          const existingBounds = hasAnyExisting ? getPopulatedBounds(activeSheet.data) : { maxRow: 0, maxCol: 1 };
+          const startRow = hasAnyExisting ? existingBounds.maxRow + 1 : 1;
+          const shifted = shiftSheetPayload(
+            first.data,
+            first.formats || {},
+            startRow - 1,
+            0
+          );
+          applyGridToActiveSheet(
+            shifted.data,
+            shifted.formats,
+            shifted.maxRow,
+            shifted.maxCol,
+            { startRow, startCol: 0, replaceExisting: false },
+            parsed.format
+          );
+          return;
+        }
+
+        if (mode === 'at-selection') {
+          const startRow = Math.max(1, sheetOpts.startRow ?? selectedParsed?.row ?? 1);
+          const startCol = Math.max(0, sheetOpts.startCol ?? selectedParsed?.colIndex ?? 0);
+          const shifted = shiftSheetPayload(
+            first.data,
+            first.formats || {},
+            startRow - 1,
+            startCol
+          );
+          applyGridToActiveSheet(
+            shifted.data,
+            shifted.formats,
+            shifted.maxRow,
+            shifted.maxCol,
+            { startRow, startCol, replaceExisting: false },
+            parsed.format
+          );
+          return;
+        }
+
+        if (mode === 'new-sheet' || (mode === 'replace-workbook' && appendWorkbook)) {
+          let createdFirstId = '';
+          const ts = Date.now();
+          setSheets((prev) => {
+            const existingNames = new Set(prev.map((s) => s.name.toLowerCase()));
+            const added: SheetData[] = parsed.sheets.map((imp, idx) => {
+              let baseName = imp.name || `Imported${prev.length + idx + 1}`;
+              let candidate = baseName;
+              let suffix = 2;
+              while (existingNames.has(candidate.toLowerCase())) {
+                candidate = `${baseName} (${suffix++})`;
+              }
+              existingNames.add(candidate.toLowerCase());
+              const id = `sheet-${ts}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
+              if (idx === 0) createdFirstId = id;
+              return {
+                id,
+                name: candidate,
+                data: imp.data || {},
+                formats: imp.formats || {},
+                rowCount: Math.max(rows, imp.rowCount || 1),
+                colCount: Math.max(defaultColCount, imp.colCount || 1),
+                tabColor: imp.tabColor,
+                selectedCell: 'A1',
+              };
+            });
+            if (createdFirstId) setActiveSheetId(createdFirstId);
+            return [...prev, ...added];
+          });
+
+          const maxR = Math.max(...parsed.sheets.map((s) => s.rowCount || 1));
+          const maxC = Math.max(...parsed.sheets.map((s) => s.colCount || 1));
+          onImport?.({
+            format: parsed.format,
+            sheetCount: parsed.sheets.length,
+            rowCount: maxR,
+            colCount: maxC,
+          });
+          return;
+        }
+
+        if (mode === 'create-new') {
+          const tsNew = Date.now();
+          const usedNew = new Set<string>();
+          const freshSheets: SheetData[] = parsed.sheets.map((imp, idx) => {
+            const baseName = imp.name || `Sheet${idx + 1}`;
+            let candidate = baseName;
+            let suffix = 2;
+            while (usedNew.has(candidate.toLowerCase())) {
+              candidate = `${baseName} (${suffix++})`;
+            }
+            usedNew.add(candidate.toLowerCase());
+            return {
+              id: `sheet-${tsNew}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+              name: candidate,
+              data: imp.data || {},
+              formats: imp.formats || {},
+              rowCount: Math.max(rows, imp.rowCount || 1),
+              colCount: Math.max(defaultColCount, imp.colCount || 1),
+              tabColor: imp.tabColor,
+              selectedCell: 'A1',
+            };
+          });
+          setSheets(freshSheets);
+          setActiveSheetId(freshSheets[0].id);
+          setUndoMap({});
+          setRedoMap({});
+          onImport?.({
+            format: parsed.format,
+            sheetCount: freshSheets.length,
+            rowCount: Math.max(...freshSheets.map((s) => s.rowCount || 1)),
+            colCount: Math.max(...freshSheets.map((s) => s.colCount || 1)),
+          });
+          return;
+        }
+
+        // 'replace-workbook'
+        const ts = Date.now();
+        const usedNames = new Set<string>();
+        const nextSheets: SheetData[] = parsed.sheets.map((imp, idx) => {
+          const baseName = imp.name || `Sheet${idx + 1}`;
+          let candidate = baseName;
+          let suffix = 2;
+          while (usedNames.has(candidate.toLowerCase())) {
+            candidate = `${baseName} (${suffix++})`;
+          }
+          usedNames.add(candidate.toLowerCase());
+          return {
+            id: `sheet-${ts}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+            name: candidate,
+            data: imp.data || {},
+            formats: imp.formats || {},
+            rowCount: Math.max(rows, imp.rowCount || 1),
+            colCount: Math.max(defaultColCount, imp.colCount || 1),
+            tabColor: imp.tabColor,
+            selectedCell: 'A1',
+          };
+        });
+
+        const matchByName = parsed.activeSheetName
+          ? nextSheets.find((s) => s.name === parsed.activeSheetName)
+          : undefined;
+        setSheets(nextSheets);
+        setActiveSheetId((matchByName || nextSheets[0]).id);
+        setUndoMap({});
+        setRedoMap({});
+
+        const maxR = Math.max(...nextSheets.map((s) => s.rowCount || 1));
+        const maxC = Math.max(...nextSheets.map((s) => s.colCount || 1));
+        onImport?.({
+          format: parsed.format,
+          sheetCount: nextSheets.length,
+          rowCount: maxR,
+          colCount: maxC,
+        });
+      },
+      [
+        readOnly,
+        commitPendingEdits,
+        applyGridToActiveSheet,
+        activeSheet.data,
+        selectedParsed,
+        shiftSheetPayload,
+        rows,
+        defaultColCount,
+        onImport,
+      ]
+    );
+
+    const isBinaryImportPayload = useCallback(
+      (name: string, data: string | ArrayBuffer | Uint8Array): boolean => {
+        if (typeof data === 'string') return false;
+        const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+        if (
+          bytes.length >= 4 &&
+          ((bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04) ||
+            (bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0))
+        ) {
+          return true;
+        }
+        return /\.(xlsx|xlsm|xlsb|ods)$/i.test(name);
+      },
+      []
+    );
+
+    const decodeImportText = useCallback((raw: ArrayBuffer | Uint8Array): string => {
+      const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+      const TD = (globalThis as any).TextDecoder;
+      if (typeof TD === 'function') {
+        return new TD('utf-8').decode(bytes);
       }
-      setCsvExportText(csv);
-      setActivePopover('csvModal');
-    }, [commitPendingEdits, generateCSV, activeSheet.name]);
+      let out = '';
+      for (let i = 0; i < bytes.length; i++) {
+        out += String.fromCharCode(bytes[i]);
+      }
+      return out;
+    }, []);
+
+    const resolveImportDelimiter = useCallback(
+      (mode: SeparatorMode, customVal: string): string | undefined => {
+        if (mode === 'tab') return '\t';
+        if (mode === 'comma') return ',';
+        if (mode === 'semicolon') return ';';
+        if (mode === 'custom') return customVal || ',';
+        return undefined;
+      },
+      []
+    );
+
+    const stageImportFileAndOpenDialog = useCallback(
+      (name: string, payloadData: string | ArrayBuffer | Uint8Array) => {
+        commitPendingEdits();
+        const isBinary = isBinaryImportPayload(name, payloadData);
+        const normalizedData = isBinary
+          ? payloadData
+          : typeof payloadData === 'string'
+            ? payloadData
+            : decodeImportText(payloadData);
+        try {
+          const preview = parseSpreadsheetInput(normalizedData, name);
+          const first = preview.sheets[0];
+          const isDelimited =
+            isDelimitedImportFormat(name) ||
+            preview.format === 'csv' ||
+            preview.format === 'tsv' ||
+            preview.format === 'txt';
+          const totalCells = preview.sheets.reduce((sum, s) => sum + Object.keys(s.data).length, 0);
+          setStagedImportFile({
+            name,
+            data: normalizedData,
+            isBinary,
+            isDelimited,
+            detectedFormat: preview.format,
+            sheetCount: preview.sheets.length,
+            rowCount: first?.rowCount || 1,
+            colCount: first?.colCount || 1,
+            cellCount: totalCells,
+          });
+          setImportTargetMode('replace-workbook');
+          setImportSeparatorMode(preview.format === 'tsv' && name.toLowerCase().endsWith('.tsv') ? 'tab' : 'auto');
+          setImportCustomSeparator('|');
+          setImportConvertText(true);
+          setImportOpenMenu('none');
+          setImportError(null);
+          setActivePopover('importModal');
+        } catch (err: any) {
+          setStagedImportFile({
+            name,
+            data: normalizedData,
+            isBinary,
+            isDelimited: isDelimitedImportFormat(name),
+            detectedFormat: 'csv',
+            sheetCount: 1,
+            rowCount: 1,
+            colCount: 1,
+            cellCount: 0,
+          });
+          setImportTargetMode('replace-workbook');
+          setImportSeparatorMode('auto');
+          setImportConvertText(true);
+          setImportOpenMenu('none');
+          setImportError(err?.message || 'Could not inspect selected file.');
+          setActivePopover('importModal');
+        }
+      },
+      [commitPendingEdits, isBinaryImportPayload, decodeImportText]
+    );
+
+    const handleConfirmStagedImport = useCallback(() => {
+      if (readOnly || !stagedImportFile) return;
+      try {
+        const delim = stagedImportFile.isDelimited
+          ? resolveImportDelimiter(importSeparatorMode, importCustomSeparator)
+          : undefined;
+        const parsed = parseSpreadsheetInput(stagedImportFile.data, stagedImportFile.name, {
+          delimiter: delim,
+          convertText: stagedImportFile.isDelimited ? importConvertText : true,
+        });
+        applyParsedResult(parsed, importTargetMode);
+        setImportError(null);
+        setStagedImportFile(null);
+        setImportOpenMenu('none');
+        setActivePopover('none');
+        focusGridContainer();
+      } catch (err: any) {
+        setImportError(err?.message || 'Could not import selected file.');
+      }
+    }, [
+      readOnly,
+      stagedImportFile,
+      resolveImportDelimiter,
+      importSeparatorMode,
+      importCustomSeparator,
+      importConvertText,
+      importTargetMode,
+      applyParsedResult,
+      focusGridContainer,
+    ]);
+
+    const handleWebFileSelected = useCallback(
+      async (file: any) => {
+        if (!file || readOnly) return;
+        try {
+          const name = String(file.name || 'workbook');
+          if (typeof file.arrayBuffer === 'function') {
+            const buf: ArrayBuffer = await file.arrayBuffer();
+            stageImportFileAndOpenDialog(name, buf);
+            return;
+          }
+          const g = globalThis as any;
+          if (g.FileReader) {
+            const reader = new g.FileReader();
+            const likelyBinary = /\.(xlsx|xlsm|xlsb|xls|ods)$/i.test(name);
+            reader.onload = () => {
+              if (reader.result instanceof ArrayBuffer || typeof reader.result === 'string') {
+                stageImportFileAndOpenDialog(name, reader.result);
+              } else {
+                setImportError('Unsupported file result.');
+                setActivePopover('importModal');
+              }
+            };
+            reader.onerror = () => {
+              setImportError('Failed to read selected file.');
+              setActivePopover('importModal');
+            };
+            if (likelyBinary) {
+              reader.readAsArrayBuffer(file);
+            } else {
+              reader.readAsText(file);
+            }
+          }
+        } catch {
+          setImportError('Failed to read selected file.');
+          setActivePopover('importModal');
+        }
+      },
+      [readOnly, stageImportFileAndOpenDialog]
+    );
+
+    const handleMobilePickImportFile = useCallback(async () => {
+      if (readOnly) return;
+      if (!onPickImportFile) {
+        setStagedImportFile(null);
+        setImportError(
+          'Pass onPickImportFile prop (e.g. expo-document-picker + expo-file-system) to pick files from device storage.'
+        );
+        setActivePopover('importModal');
+        return;
+      }
+      try {
+        const picked: ImportFilePayload | null = await onPickImportFile();
+        if (!picked) return;
+        stageImportFileAndOpenDialog(picked.name || 'workbook', picked.data);
+      } catch (err: any) {
+        setStagedImportFile(null);
+        setImportError(err?.message || 'Failed to pick file from device storage.');
+        setActivePopover('importModal');
+      }
+    }, [readOnly, onPickImportFile, stageImportFileAndOpenDialog]);
 
     // --- Toggle Theme ---
 
@@ -2815,7 +4132,67 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       addSheet: (name?: string) => {
         handleAddSheet(name);
       },
+      exportXLSX: generateXLSX,
+      exportPDF: generatePDF,
       exportCSV: generateCSV,
+      exportTSV: generateTSV,
+      exportJSON: generateJSON,
+      exportExcelXML: generateExcelXML,
+      exportAOA: generateAOA,
+      exportWorkbook: generateWorkbookSnapshot,
+      importXLSX: (
+        binaryOrBase64: ArrayBuffer | Uint8Array | string,
+        options?: ImportWorkbookOptions
+      ) => {
+        const parsed = parseWorkbookXLSX(binaryOrBase64, 'xlsx');
+        applyParsedResult(parsed, 'replace-workbook', {}, Boolean(options?.append));
+      },
+      importCSV: (csvText: string, options?: ImportSheetOptions) => {
+        const parsed = detectAndParseSpreadsheet(csvText, 'csv');
+        const hasOffset = (options?.startRow ?? 1) > 1 || (options?.startCol ?? 0) > 0;
+        applyParsedResult(
+          parsed,
+          hasOffset || options?.replaceExisting === false ? 'at-selection' : 'replace-sheet',
+          options
+        );
+      },
+      importTSV: (tsvText: string, options?: ImportSheetOptions) => {
+        const parsed = detectAndParseSpreadsheet(tsvText, 'tsv');
+        const hasOffset = (options?.startRow ?? 1) > 1 || (options?.startCol ?? 0) > 0;
+        applyParsedResult(
+          parsed,
+          hasOffset || options?.replaceExisting === false ? 'at-selection' : 'replace-sheet',
+          options
+        );
+      },
+      importAOA: (
+        aoaRows: (string | number | boolean | null | undefined)[][],
+        options?: ImportSheetOptions
+      ) => {
+        const startRow = Math.max(1, options?.startRow ?? 1);
+        const startCol = Math.max(0, options?.startCol ?? 0);
+        const gridRes = aoaToCellGrid(aoaRows, { startRow, startCol });
+        applyGridToActiveSheet(
+          gridRes.data,
+          {},
+          gridRes.rowCount,
+          gridRes.colCount,
+          options,
+          'aoa'
+        );
+      },
+      importJSON: (jsonTextOrWorkbook: string | unknown, options?: ImportWorkbookOptions) => {
+        const parsed = parseWorkbookJSON(jsonTextOrWorkbook);
+        applyParsedResult(parsed, 'replace-workbook', {}, Boolean(options?.append));
+      },
+      importWorkbook: (workbook: WorkbookExportData, options?: ImportWorkbookOptions) => {
+        const parsed = parseWorkbookJSON(workbook);
+        applyParsedResult(parsed, 'replace-workbook', {}, Boolean(options?.append));
+      },
+      importExcelXML: (xmlText: string, options?: ImportWorkbookOptions) => {
+        const parsed = parseWorkbookExcelXML(xmlText);
+        applyParsedResult(parsed, 'replace-workbook', {}, Boolean(options?.append));
+      },
     }));
 
     // --- Formatting Actions ---
@@ -3392,8 +4769,9 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
     // --- Derived Values & Stats ---
 
-    const totalColsWidth = currentCols * scaledCellWidth;
-    const headerLeftSpacer = colWindow.start * scaledCellWidth;
+    const totalColsWidth = colOffsets[currentCols] ?? currentCols * scaledCellWidth;
+    const totalRowsHeight = rowOffsets[currentRows] ?? currentRows * scaledCellHeight;
+    const headerLeftSpacer = colOffsets[colWindow.start] ?? 0;
     const slicedHeaderCols = useMemo(
       () => colLetters.slice(colWindow.start, colWindow.end + 1),
       [colLetters, colWindow.start, colWindow.end]
@@ -3403,8 +4781,11 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       () => rowIndices.slice(rowWindow.start, rowWindow.end + 1),
       [rowIndices, rowWindow.start, rowWindow.end]
     );
-    const rowHeaderTopSpacer = rowWindow.start * scaledCellHeight;
-    const rowHeaderBottomSpacer = Math.max(0, (currentRows - 1 - rowWindow.end) * scaledCellHeight);
+    const rowHeaderTopSpacer = rowOffsets[rowWindow.start] ?? 0;
+    const rowHeaderBottomSpacer = Math.max(
+      0,
+      totalRowsHeight - (rowOffsets[rowWindow.end + 1] ?? totalRowsHeight)
+    );
 
     const displayedFormulaBarValue =
       editingCell === selectedCell
@@ -3496,8 +4877,9 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             visibleColStart={colWindow.start}
             visibleColEnd={colWindow.end}
             colLetters={colLetters}
-            cellWidth={scaledCellWidth}
-            cellHeight={scaledCellHeight}
+            colWidths={scaledColWidths}
+            leftSpacerWidth={headerLeftSpacer}
+            cellHeight={scaledRowHeights[rowNum - 1] ?? scaledCellHeight}
             data={data}
             computedValues={computedValues}
             formats={formats}
@@ -3528,7 +4910,9 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         colWindow.start,
         colWindow.end,
         colLetters,
-        scaledCellWidth,
+        scaledColWidths,
+        headerLeftSpacer,
+        scaledRowHeights,
         scaledCellHeight,
         data,
         computedValues,
@@ -3553,11 +4937,11 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
     const getRowLayout = useCallback(
       (_: ArrayLike<number> | null | undefined, index: number) => ({
-        length: scaledCellHeight,
-        offset: scaledCellHeight * index,
+        length: scaledRowHeights[index] ?? scaledCellHeight,
+        offset: rowOffsets[index] ?? index * scaledCellHeight,
         index,
       }),
-      [scaledCellHeight]
+      [scaledRowHeights, rowOffsets, scaledCellHeight]
     );
 
     const webWrapperProps: any =
@@ -4093,17 +5477,143 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
               <View style={[styles.toolDivider, { backgroundColor: palette.toolbarDivider }]} />
 
-              {/* Export CSV */}
+              {/* Import File (Directly opens computer/device file chooser, then opens Import file dialog) */}
+              {!readOnly &&
+                (Platform.OS === 'web' ? (
+                  <View
+                    style={[
+                      styles.toolWideBtn,
+                      {
+                        position: 'relative',
+                        overflow: 'hidden',
+                        backgroundColor:
+                          activePopover === 'importModal'
+                            ? palette.toolbarActiveBg
+                            : palette.toolbarBtnBg,
+                        borderColor:
+                          activePopover === 'importModal' ? resolvedAccent : palette.toolbarBorder,
+                      },
+                    ]}
+                    {...({
+                      onMouseEnter: (e: any) =>
+                        handleShowTooltip(
+                          { label: 'Import file (Excel, CSV, TSV, TXT, HTML, JSON, XML)', x: 0, y: 0 },
+                          e?.currentTarget
+                        ),
+                      onMouseLeave: () => handleShowTooltip(null),
+                    } as any)}
+                  >
+                    {React.createElement('input' as any, {
+                      type: 'file',
+                      accept:
+                        '.xlsx,.xlsm,.xlsb,.xls,.ods,.csv,.tsv,.txt,.json,.xml,.html,.htm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,text/tab-separated-values,text/plain,text/html,application/json,text/xml',
+                      title: 'Import file from your computer',
+                      onClick: () => {
+                        handleShowTooltip(null);
+                        commitPendingEdits();
+                      },
+                      onChange: (evt: any) => {
+                        const picked = evt?.target?.files?.[0];
+                        if (picked) {
+                          handleWebFileSelected(picked);
+                        }
+                        try {
+                          evt.target.value = '';
+                        } catch {
+                          // ignore
+                        }
+                      },
+                      style: {
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                        width: '100%',
+                        height: '100%',
+                        opacity: 0,
+                        cursor: 'pointer',
+                        zIndex: 2,
+                      },
+                    })}
+                    <Text
+                      style={[
+                        styles.toolLabel,
+                        {
+                          color:
+                            activePopover === 'importModal'
+                              ? palette.toolbarActiveText
+                              : palette.toolbarIcon,
+                        },
+                      ]}
+                    >
+                      ↑ Import
+                    </Text>
+                  </View>
+                ) : (
+                  <ToolButton
+                    label="Import file (Excel, CSV, TSV, TXT, HTML, JSON, XML)"
+                    onPress={handleMobilePickImportFile}
+                    onShowTooltip={handleShowTooltip}
+                    style={[
+                      styles.toolWideBtn,
+                      {
+                        backgroundColor:
+                          activePopover === 'importModal'
+                            ? palette.toolbarActiveBg
+                            : palette.toolbarBtnBg,
+                        borderColor:
+                          activePopover === 'importModal' ? resolvedAccent : palette.toolbarBorder,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.toolLabel,
+                        {
+                          color:
+                            activePopover === 'importModal'
+                              ? palette.toolbarActiveText
+                              : palette.toolbarIcon,
+                        },
+                      ]}
+                    >
+                      ↑ Import
+                    </Text>
+                  </ToolButton>
+                ))}
+
+              {/* Export Menu */}
               <ToolButton
-                label="Export CSV"
-                onPress={handleExportCSV}
+                label="Export (Excel, PDF, CSV, TSV, XML, JSON)"
+                onPress={(e) => {
+                  capturePopoverAnchor(e, 'below');
+                  setActivePopover(activePopover === 'exportMenu' ? 'none' : 'exportMenu');
+                }}
                 onShowTooltip={handleShowTooltip}
                 style={[
                   styles.toolWideBtn,
-                  { backgroundColor: palette.toolbarBtnBg, borderColor: palette.toolbarBorder },
+                  {
+                    backgroundColor:
+                      activePopover === 'exportMenu'
+                        ? palette.toolbarActiveBg
+                        : palette.toolbarBtnBg,
+                    borderColor:
+                      activePopover === 'exportMenu' ? resolvedAccent : palette.toolbarBorder,
+                  },
                 ]}
               >
-                <Text style={[styles.toolLabel, { color: palette.toolbarIcon }]}>↓ CSV</Text>
+                <Text
+                  style={[
+                    styles.toolLabel,
+                    {
+                      color:
+                        activePopover === 'exportMenu'
+                          ? palette.toolbarActiveText
+                          : palette.toolbarIcon,
+                    },
+                  ]}
+                >
+                  ↓ Export ▾
+                </Text>
               </ToolButton>
 
               {/* Formulas Guide & Insert */}
@@ -4378,7 +5888,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                   key={rowNum}
                   rowNum={rowNum}
                   width={scaledHeaderWidth}
-                  height={scaledCellHeight}
+                  height={scaledRowHeights[rowNum - 1] ?? scaledCellHeight}
                   isActive={
                     selectionBounds !== null &&
                     rowNum >= selectionBounds.minRow &&
@@ -4390,6 +5900,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                   onPressRow={handlePressRowHeader}
                   onRowMouseDown={handleRowMouseDown}
                   onRowMouseEnter={handleRowMouseEnter}
+                  onStartRowResize={handleStartRowResize}
+                  onResetRowHeight={(r) => setRowHeightsBase([r], null)}
                   onOpenRowMenu={handleOpenRowMenu}
                 />
               ))}
@@ -4416,11 +5928,15 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             onScroll={(e) => {
               const x = e.nativeEvent.contentOffset.x;
               scrollXRef.current = x;
-              const visibleColsCount = Math.max(1, Math.ceil(gridSize.width / scaledCellWidth));
-              const start = Math.max(0, Math.floor(x / scaledCellWidth) - OVERSCAN_COLS);
-              const end = Math.min(currentCols - 1, start + visibleColsCount + OVERSCAN_COLS * 2);
-              if (start !== colWindow.start || end !== colWindow.end) {
-                setColWindow({ start, end });
+              const nextWin = computeVisibleOffsetWindow(
+                colOffsets,
+                x,
+                gridSize.width,
+                currentCols,
+                OVERSCAN_COLS
+              );
+              if (nextWin.start !== colWindow.start || nextWin.end !== colWindow.end) {
+                setColWindow(nextWin);
               }
             }}
             style={styles.horizontalScroll}
@@ -4438,7 +5954,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                       key={col}
                       col={col}
                       colIndex={colIdx}
-                      width={scaledCellWidth}
+                      width={scaledColWidths[colIdx] ?? scaledCellWidth}
                       height={scaledCellHeight}
                       isActive={
                         selectionBounds !== null &&
@@ -4451,6 +5967,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                       onPressCol={handlePressColHeader}
                       onColMouseDown={handleColMouseDown}
                       onColMouseEnter={handleColMouseEnter}
+                      onStartColResize={handleStartColResize}
+                      onAutoFitCol={(cIdx) => handleAutoFitCols([cIdx])}
                       onOpenColMenu={handleOpenColMenu}
                     />
                   );
@@ -4479,19 +5997,18 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                     y,
                     animated: false,
                   });
-                  const firstVisible = Math.floor(y / scaledCellHeight);
-                  const visibleCount = Math.max(1, Math.ceil(gridSize.height / scaledCellHeight));
-                  if (
-                    firstVisible < rowWindow.start + 4 ||
-                    firstVisible + visibleCount > rowWindow.end - 4
-                  ) {
-                    const nextStart = Math.max(0, firstVisible - OVERSCAN_ROWS);
-                    const nextEnd = Math.min(
-                      currentRows - 1,
-                      firstVisible + visibleCount + OVERSCAN_ROWS
+                  const firstVisible = findOffsetIndex(rowOffsets, y);
+                  const lastVisible = findOffsetIndex(rowOffsets, y + Math.max(40, gridSize.height));
+                  if (firstVisible < rowWindow.start + 4 || lastVisible > rowWindow.end - 4) {
+                    const nextWin = computeVisibleOffsetWindow(
+                      rowOffsets,
+                      y,
+                      gridSize.height,
+                      currentRows,
+                      OVERSCAN_ROWS
                     );
-                    if (nextStart !== rowWindow.start || nextEnd !== rowWindow.end) {
-                      setRowWindow({ start: nextStart, end: nextEnd });
+                    if (nextWin.start !== rowWindow.start || nextWin.end !== rowWindow.end) {
+                      setRowWindow(nextWin);
                     }
                   }
                 }}
@@ -4500,7 +6017,126 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               />
             </View>
           </ScrollView>
+
+            {/* Full-height column move drop guide across header & cells */}
+            {dropColTarget !== null &&
+              moveDragRef.current?.kind === 'col' &&
+              (() => {
+                const drag = moveDragRef.current;
+                const edgeColIdx =
+                  dropColTarget > drag.startCol
+                    ? Math.min(currentCols, dropColTarget + drag.count)
+                    : dropColTarget;
+                const leftPos = (colOffsets[edgeColIdx] ?? 0) - scrollXRef.current;
+                return (
+                  <View
+                    pointerEvents="none"
+                    style={{
+                      position: 'absolute',
+                      top: 0,
+                      bottom: 0,
+                      left: Math.max(0, leftPos - 1.5),
+                      width: 3.5,
+                      backgroundColor: palette.selectionBorder,
+                      zIndex: 60,
+                    }}
+                  />
+                );
+              })()}
+
+            {/* Live column / row resize guide bar + pixel width/height badge */}
+            {resizeGuide && resizeGuide.kind === 'col' && (
+              <View
+                pointerEvents="none"
+                style={{
+                  position: 'absolute',
+                  top: 0,
+                  bottom: 0,
+                  left: Math.max(0, resizeGuide.pos - 1),
+                  width: 2,
+                  backgroundColor: palette.selectionBorder,
+                  zIndex: 65,
+                }}
+              >
+                <View
+                  style={{
+                    position: 'absolute',
+                    top: 6,
+                    left: 6,
+                    backgroundColor: '#18181b',
+                    paddingHorizontal: 7,
+                    paddingVertical: 3,
+                    borderRadius: 5,
+                    borderWidth: 1,
+                    borderColor: '#3f3f46',
+                  }}
+                >
+                  <Text style={{ color: '#fafafa', fontSize: 11, fontWeight: '700' }}>
+                    {resizeGuide.sizePx} px
+                  </Text>
+                </View>
+              </View>
+            )}
           </View>
+
+          {/* Full-width row move or row-resize horizontal guide bar across row headers & cells */}
+          {dropRowTarget !== null &&
+            moveDragRef.current?.kind === 'row' &&
+            (() => {
+              const drag = moveDragRef.current;
+              const edgeRowIdx =
+                dropRowTarget > drag.startRow
+                  ? Math.min(currentRows, dropRowTarget - 1 + drag.count)
+                  : dropRowTarget - 1;
+              const topPos = (rowOffsets[edgeRowIdx] ?? 0) - scrollYRef.current + scaledCellHeight;
+              return (
+                <View
+                  pointerEvents="none"
+                  style={{
+                    position: 'absolute',
+                    left: 0,
+                    right: 0,
+                    top: Math.max(scaledCellHeight, topPos - 1.5),
+                    height: 3.5,
+                    backgroundColor: palette.selectionBorder,
+                    zIndex: 60,
+                  }}
+                />
+              );
+            })()}
+
+          {resizeGuide && resizeGuide.kind === 'row' && (
+            <View
+              pointerEvents="none"
+              style={{
+                position: 'absolute',
+                left: 0,
+                right: 0,
+                top: Math.max(scaledCellHeight, resizeGuide.pos - 1),
+                height: 2,
+                backgroundColor: palette.selectionBorder,
+                zIndex: 65,
+              }}
+            >
+              <View
+                style={{
+                  position: 'absolute',
+                  left: scaledHeaderWidth + 8,
+                  top: 4,
+                  backgroundColor: '#18181b',
+                  paddingHorizontal: 7,
+                  paddingVertical: 3,
+                  borderRadius: 5,
+                  borderWidth: 1,
+                  borderColor: '#3f3f46',
+                }}
+              >
+                <Text style={{ color: '#fafafa', fontSize: 11, fontWeight: '700' }}>
+                  {resizeGuide.sizePx} px
+                </Text>
+              </View>
+            </View>
+          )}
           {isTouchSelecting && (
             <View
               pointerEvents="none"
@@ -4911,6 +6547,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           (() => {
             const closePopover = () => {
               setShowSheetColorPicker(false);
+              setImportOpenMenu('none');
+              setStagedImportFile(null);
               setActivePopover('none');
               focusGridContainer();
             };
@@ -4920,23 +6558,27 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               Platform.OS === 'web' &&
               popoverAnchor !== null &&
               activePopover !== 'csvModal' &&
-              activePopover !== 'colStats';
+              activePopover !== 'importModal' &&
+              activePopover !== 'colStats' &&
+              activePopover !== 'resizeModal';
 
             const winW =
               Platform.OS === 'web' ? (globalThis as any).window?.innerWidth || 1000 : windowWidth;
             const winH =
-              Platform.OS === 'web' ? (globalThis as any).window?.innerHeight || 720 : 700;
+              Platform.OS === 'web' ? (globalThis as any).window?.innerHeight || 720 : windowHeight;
 
             const estCardW =
               activePopover === 'borders'
                 ? 304
                 : activePopover === 'textColor' || activePopover === 'fillColor'
                   ? 284
-                  : activePopover === 'sheetList'
-                    ? 236
-                    : activePopover === 'sheetMenu'
-                      ? 216
-                      : 184;
+                  : activePopover === 'exportMenu'
+                    ? 258
+                    : activePopover === 'sheetList'
+                      ? 236
+                      : activePopover === 'sheetMenu'
+                        ? 216
+                        : 184;
 
             const webFixedCardStyle: any =
               isWebAnchored && popoverAnchor
@@ -4960,6 +6602,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 visible={true}
                 onRequestClose={closePopover}
               >
+                <KeyboardAvoidingView
+                  behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+                  style={{ flex: 1 }}
+                >
                 <Pressable
                   style={[
                     isWebAnchored ? styles.contextBackdrop : styles.modalBackdrop,
@@ -5396,11 +7042,17 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                           backgroundColor: palette.popoverBg,
                           borderColor: palette.border,
                         },
+                        activePopover === 'importModal' && styles.importDialogCard,
                         webFixedCardStyle,
                         Platform.OS === 'web' &&
                           ({ outlineStyle: 'none', outlineWidth: 0 } as any),
                       ]}
-                      onPress={(e) => e.stopPropagation()}
+                      onPress={(e) => {
+                        e.stopPropagation();
+                        if (activePopover === 'importModal' && importOpenMenu !== 'none') {
+                          setImportOpenMenu('none');
+                        }
+                      }}
                     >
                       {activePopover === 'zoom' &&
                         (() => {
@@ -5728,7 +7380,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                           };
                           const clearBtnIdx = swatchOffset + BORDER_SWATCHES.length;
                           return (
-                            <View style={{ width: 276 }}>
+                            <View style={{ width: Math.min(276, winW - 56) }}>
                               <View style={styles.popoverHeaderRow}>
                                 <Text
                                   style={[
@@ -5916,6 +7568,846 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                           );
                         })()}
 
+                      {activePopover === 'exportMenu' &&
+                        (() => {
+                          const options: Array<{
+                            key: string;
+                            title: string;
+                            sub: string;
+                            dividerBefore?: boolean;
+                            onRun: () => void;
+                          }> = [
+                            {
+                              key: 'xlsx',
+                              title: 'Excel Workbook (.xlsx)',
+                              sub: 'SheetJS · All sheets & formulas',
+                              onRun: () => handleExportFormat('xlsx', false),
+                            },
+                            {
+                              key: 'pdf',
+                              title: 'PDF Document (.pdf)',
+                              sub: 'Printable multi-page ledger table',
+                              onRun: () => handleExportFormat('pdf', false),
+                            },
+                            {
+                              key: 'csv',
+                              title: 'CSV (.csv)',
+                              sub: 'RFC 4180 · Excel / Google Sheets',
+                              onRun: () => handleExportFormat('csv', false),
+                            },
+                            {
+                              key: 'csv-formulas',
+                              title: 'CSV with Formulas (.csv)',
+                              sub: 'Preserves =SUM(...) formulas',
+                              onRun: () => handleExportFormat('csv-formulas', false),
+                            },
+                            {
+                              key: 'tsv',
+                              title: 'TSV (.tsv)',
+                              sub: 'Tab-separated clipboard & database',
+                              onRun: () => handleExportFormat('tsv', false),
+                            },
+                            {
+                              key: 'excel-xml',
+                              title: 'Excel XML (.xls)',
+                              sub: 'SpreadsheetML with cell styles',
+                              onRun: () => handleExportFormat('excel-xml', false),
+                            },
+                            {
+                              key: 'json',
+                              title: 'JSON Workbook (.json)',
+                              sub: 'Lossless full multi-sheet state',
+                              onRun: () => handleExportFormat('json', false),
+                            },
+                            {
+                              key: 'preview-csv',
+                              title: 'Preview / Copy CSV',
+                              sub: 'Inspect or copy CSV text',
+                              dividerBefore: true,
+                              onRun: () => handleExportFormat('csv', true),
+                            },
+                            {
+                              key: 'preview-json',
+                              title: 'Preview / Copy JSON',
+                              sub: 'Inspect or copy workbook JSON',
+                              onRun: () => handleExportFormat('json', true),
+                            },
+                          ];
+
+                          menuControllerRef.current = {
+                            cols: 1,
+                            actions: options.map((o) => o.onRun),
+                            close: closePopover,
+                          };
+
+                          return (
+                            <View style={{ width: Math.min(244, winW - 56) }}>
+                              <Text style={[styles.popoverTitle, { color: palette.cellText }]}>
+                                Export Data
+                              </Text>
+                              <ScrollView
+                                ref={menuScrollRef}
+                                style={{ maxHeight: Math.min(340, winH - 110) }}
+                                onLayout={(e) => {
+                                  menuScrollViewportHRef.current = e.nativeEvent.layout.height;
+                                }}
+                                onScroll={(e) => {
+                                  menuScrollOffsetRef.current = e.nativeEvent.contentOffset.y;
+                                }}
+                                scrollEventThrottle={16}
+                                showsVerticalScrollIndicator={true}
+                                {...(Platform.OS === 'web'
+                                  ? ({ onMouseLeave: () => setMenuFocusIdx(-1) } as any)
+                                  : {})}
+                              >
+                                {options.map((opt, idx) => {
+                                  const isFocused = menuFocusIdx === idx;
+                                  return (
+                                    <View key={opt.key}>
+                                      {opt.dividerBefore && (
+                                        <View
+                                          style={[
+                                            styles.exportDivider,
+                                            { backgroundColor: palette.border },
+                                          ]}
+                                        />
+                                      )}
+                                      <TouchableOpacity
+                                        onPress={opt.onRun}
+                                        onLayout={(e) => {
+                                          menuItemPosRef.current[idx] = {
+                                            y: e.nativeEvent.layout.y,
+                                            h: e.nativeEvent.layout.height,
+                                          };
+                                        }}
+                                        {...(Platform.OS === 'web'
+                                          ? ({ onMouseEnter: () => setMenuFocusIdx(idx) } as any)
+                                          : {})}
+                                        style={[
+                                          styles.exportOptionRow,
+                                          isFocused && {
+                                            backgroundColor: palette.toolbarActiveBg,
+                                          },
+                                        ]}
+                                      >
+                                        <Text
+                                          style={[
+                                            styles.exportOptionTitle,
+                                            {
+                                              color: isFocused
+                                                ? palette.toolbarActiveText
+                                                : palette.cellText,
+                                            },
+                                          ]}
+                                        >
+                                          {opt.title}
+                                        </Text>
+                                        <Text
+                                          style={[
+                                            styles.exportOptionSub,
+                                            { color: palette.mutedText },
+                                          ]}
+                                        >
+                                          {opt.sub}
+                                        </Text>
+                                      </TouchableOpacity>
+                                    </View>
+                                  );
+                                })}
+                              </ScrollView>
+                            </View>
+                          );
+                        })()}
+
+                      {activePopover === 'importModal' &&
+                        (() => {
+                          const modalW = Math.min(440, winW - 64);
+                          const isNativeMobile = Platform.OS !== 'web';
+                          const isDelimited = stagedImportFile?.isDelimited ?? false;
+                          const isWorkbookOrRich =
+                            stagedImportFile !== null &&
+                            !isDelimited &&
+                            stagedImportFile.detectedFormat !== 'aoa';
+
+                          const locationOptions: Array<{
+                            key: ImportTargetMode;
+                            label: string;
+                            desc: string;
+                            disabled?: boolean;
+                          }> = [
+                            {
+                              key: 'create-new',
+                              label: 'Create new spreadsheet',
+                              desc: 'Start fresh and clear undo history.',
+                            },
+                            {
+                              key: 'new-sheet',
+                              label: 'Insert new sheet(s)',
+                              desc: 'Add imported data as new tab(s) here.',
+                            },
+                            {
+                              key: 'replace-workbook',
+                              label: 'Replace spreadsheet',
+                              desc: 'Overwrite all existing tabs with this file.',
+                            },
+                            {
+                              key: 'replace-sheet',
+                              label: 'Replace current sheet',
+                              desc: 'Clear active tab and load starting at A1.',
+                              disabled: isWorkbookOrRich,
+                            },
+                            {
+                              key: 'append-sheet',
+                              label: 'Append to current sheet',
+                              desc: 'Add imported rows below existing rows.',
+                              disabled: isWorkbookOrRich,
+                            },
+                            {
+                              key: 'at-selection',
+                              label: 'Replace data at selected cell',
+                              desc: `Insert cells starting at ${selectedCell}.`,
+                              disabled: isWorkbookOrRich,
+                            },
+                          ];
+
+                          const separatorOptions: Array<{
+                            key: SeparatorMode;
+                            label: string;
+                            desc: string;
+                          }> = [
+                            {
+                              key: 'auto',
+                              label: 'Detect automatically',
+                              desc: 'Detects comma, tab, semicolon, or pipe.',
+                            },
+                            {
+                              key: 'tab',
+                              label: 'Tab',
+                              desc: 'Splits columns at tab characters (\\t).',
+                            },
+                            {
+                              key: 'comma',
+                              label: 'Comma',
+                              desc: 'Standard comma-separated values (,).',
+                            },
+                            {
+                              key: 'semicolon',
+                              label: 'Semicolon',
+                              desc: 'European semicolon-separated values (;).',
+                            },
+                            {
+                              key: 'custom',
+                              label: 'Custom',
+                              desc: 'Use your own separator character.',
+                            },
+                          ];
+
+                          const selectedLocObj =
+                            locationOptions.find((o) => o.key === importTargetMode) ||
+                            locationOptions[2];
+                          const selectedSepObj =
+                            separatorOptions.find((o) => o.key === importSeparatorMode) ||
+                            separatorOptions[0];
+
+                          const locationNavIndexByKey: Record<string, number> = {};
+                          const locationActions: Array<() => void> = [];
+                          locationOptions.forEach((opt) => {
+                            if (!opt.disabled) {
+                              locationNavIndexByKey[opt.key] = locationActions.length;
+                              locationActions.push(() => {
+                                setImportTargetMode(opt.key);
+                                setImportOpenMenu('none');
+                              });
+                            }
+                          });
+
+                          const separatorActions: Array<() => void> = separatorOptions.map(
+                            (opt) => () => {
+                              setImportSeparatorMode(opt.key);
+                              setImportOpenMenu('none');
+                            }
+                          );
+
+                          menuControllerRef.current = {
+                            cols: 1,
+                            actions:
+                              importOpenMenu === 'location'
+                                ? locationActions
+                                : importOpenMenu === 'separator'
+                                  ? separatorActions
+                                  : [],
+                            close:
+                              importOpenMenu !== 'none'
+                                ? () => setImportOpenMenu('none')
+                                : closePopover,
+                          };
+
+                          const formatShortDesc = !stagedImportFile
+                            ? 'Select a file from your device to configure import options.'
+                            : isDelimited
+                              ? `Text table (${stagedImportFile.rowCount} rows × ${stagedImportFile.colCount} cols) — Choose where to place data and how columns are separated.`
+                              : stagedImportFile.detectedFormat === 'html'
+                                ? `HTML table (${stagedImportFile.sheetCount} table${stagedImportFile.sheetCount === 1 ? '' : 's'}, ${stagedImportFile.cellCount} cells) — Imports structured web tables cleanly into sheets.`
+                                : stagedImportFile.detectedFormat === 'json' ||
+                                    stagedImportFile.detectedFormat === 'aoa'
+                                  ? `JSON data (${stagedImportFile.sheetCount} sheet${stagedImportFile.sheetCount === 1 ? '' : 's'}, ${stagedImportFile.cellCount} cells) — Restores sheets, records, and cell formats.`
+                                  : `Workbook (${stagedImportFile.sheetCount} sheet${stagedImportFile.sheetCount === 1 ? '' : 's'}, ${stagedImportFile.cellCount} cells) — Imports multi-sheet tabs, formulas, and formats.`;
+
+                          return (
+                            <ScrollView
+                              nestedScrollEnabled={true}
+                              keyboardShouldPersistTaps="handled"
+                              showsVerticalScrollIndicator={isNativeMobile}
+                              style={
+                                isNativeMobile
+                                  ? { width: modalW, maxHeight: Math.min(540, winH - 96) }
+                                  : { width: modalW, overflow: 'visible' }
+                              }
+                              contentContainerStyle={{ overflow: 'visible' }}
+                            >
+                              {/* Header */}
+                              <View style={styles.gsModalHeader}>
+                                <Text style={[styles.gsModalTitle, { color: palette.cellText }]}>
+                                  Import file
+                                </Text>
+                                <TouchableOpacity
+                                  onPress={closePopover}
+                                  hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                                >
+                                  <Text style={{ color: palette.mutedText, fontSize: 18, fontWeight: '600' }}>
+                                    ✕
+                                  </Text>
+                                </TouchableOpacity>
+                              </View>
+
+                              {/* File Name + Short Format Summary */}
+                              {stagedImportFile ? (
+                                <View style={{ marginBottom: 14 }}>
+                                  <Text style={[styles.gsFieldLabel, { color: palette.mutedText }]}>
+                                    File
+                                  </Text>
+                                  <Text
+                                    numberOfLines={1}
+                                    style={[styles.gsFileName, { color: palette.cellText }]}
+                                  >
+                                    {stagedImportFile.name}
+                                  </Text>
+                                  <Text style={[styles.gsShortDesc, { color: palette.mutedText }]}>
+                                    {formatShortDesc}
+                                  </Text>
+                                </View>
+                              ) : null}
+
+                              {/* Dropdown Controls Row (Anchored overlay on Web, clip-free inline flow on Mobile) */}
+                              {stagedImportFile && (
+                                <View
+                                  style={[
+                                    styles.gsDropdownRow,
+                                    {
+                                      flexDirection: isCompact ? 'column' : 'row',
+                                      zIndex: importOpenMenu !== 'none' ? 80 : 5,
+                                    },
+                                  ]}
+                                >
+                                  {/* Column 1: Import location */}
+                                  <View
+                                    style={[
+                                      isCompact ? { width: '100%' } : { flex: 1 },
+                                      {
+                                        position: 'relative',
+                                        zIndex: importOpenMenu === 'location' ? 90 : 10,
+                                      },
+                                    ]}
+                                  >
+                                    <Text style={[styles.gsFieldLabel, { color: palette.mutedText }]}>
+                                      Import location
+                                    </Text>
+                                    <TouchableOpacity
+                                      activeOpacity={0.8}
+                                      onPress={(e: any) => {
+                                        e?.stopPropagation?.();
+                                        setImportOpenMenu((prev) =>
+                                          prev === 'location' ? 'none' : 'location'
+                                        );
+                                      }}
+                                      {...(Platform.OS === 'web'
+                                        ? ({
+                                            onKeyDown: (ev: any) => {
+                                              if (
+                                                ev.key === 'ArrowDown' ||
+                                                ev.key === 'Enter' ||
+                                                ev.key === ' '
+                                              ) {
+                                                ev.preventDefault();
+                                                ev.stopPropagation();
+                                                setImportOpenMenu('location');
+                                                if (ev.key === 'ArrowDown') {
+                                                  requestAnimationFrame(() => setMenuFocusIdx(0));
+                                                }
+                                              }
+                                            },
+                                          } as any)
+                                        : {})}
+                                      style={[
+                                        styles.gsSelectTrigger,
+                                        {
+                                          backgroundColor: palette.inputBg,
+                                          borderColor:
+                                            importOpenMenu === 'location'
+                                              ? resolvedAccent
+                                              : palette.border,
+                                        },
+                                        Platform.OS === 'web' &&
+                                          ({ outlineStyle: 'none', outlineWidth: 0 } as any),
+                                      ]}
+                                    >
+                                      <Text
+                                        numberOfLines={1}
+                                        style={[styles.gsSelectTriggerText, { color: palette.cellText }]}
+                                      >
+                                        {selectedLocObj.label}
+                                      </Text>
+                                      <Text style={{ color: palette.mutedText, fontSize: 12, marginLeft: 6 }}>
+                                        ▾
+                                      </Text>
+                                    </TouchableOpacity>
+                                    <Text style={[styles.gsHelperMini, { color: palette.mutedText }]}>
+                                      {selectedLocObj.desc}
+                                    </Text>
+
+                                    {importOpenMenu === 'location' && (
+                                      <View
+                                        style={[
+                                          styles.gsDropdownMenu,
+                                          isNativeMobile && {
+                                            position: 'relative',
+                                            top: 0,
+                                            marginTop: 6,
+                                            width: '100%',
+                                            elevation: 4,
+                                          },
+                                          {
+                                            backgroundColor: palette.popoverBg,
+                                            borderColor: palette.border,
+                                            minWidth: isNativeMobile ? undefined : Math.min(270, modalW),
+                                          },
+                                        ]}
+                                      >
+                                        <ScrollView
+                                          ref={menuScrollRef}
+                                          nestedScrollEnabled={true}
+                                          style={{ maxHeight: 240 }}
+                                          onLayout={(e) => {
+                                            menuScrollViewportHRef.current =
+                                              e.nativeEvent.layout.height;
+                                          }}
+                                          onScroll={(e) => {
+                                            menuScrollOffsetRef.current =
+                                              e.nativeEvent.contentOffset.y;
+                                          }}
+                                          scrollEventThrottle={16}
+                                          showsVerticalScrollIndicator={true}
+                                          {...(Platform.OS === 'web'
+                                            ? ({ onMouseLeave: () => setMenuFocusIdx(-1) } as any)
+                                            : {})}
+                                        >
+                                          {locationOptions.map((opt) => {
+                                            const active = importTargetMode === opt.key;
+                                            const navIdx = locationNavIndexByKey[opt.key];
+                                            const isFocused =
+                                              navIdx !== undefined && menuFocusIdx === navIdx;
+                                            return (
+                                              <TouchableOpacity
+                                                key={opt.key}
+                                                disabled={opt.disabled}
+                                                onPress={(e: any) => {
+                                                  e?.stopPropagation?.();
+                                                  setImportTargetMode(opt.key);
+                                                  setImportOpenMenu('none');
+                                                }}
+                                                onLayout={(e) => {
+                                                  if (navIdx !== undefined) {
+                                                    menuItemPosRef.current[navIdx] = {
+                                                      y: e.nativeEvent.layout.y,
+                                                      h: e.nativeEvent.layout.height,
+                                                    };
+                                                  }
+                                                }}
+                                                {...(Platform.OS === 'web' && navIdx !== undefined
+                                                  ? ({
+                                                      onMouseEnter: () => setMenuFocusIdx(navIdx),
+                                                    } as any)
+                                                  : {})}
+                                                style={[
+                                                  styles.gsDropdownItem,
+                                                  isFocused && {
+                                                    backgroundColor: palette.toolbarActiveBg,
+                                                  },
+                                                  opt.disabled && { opacity: 0.42 },
+                                                  Platform.OS === 'web' &&
+                                                    ({
+                                                      outlineStyle: 'none',
+                                                      outlineWidth: 0,
+                                                    } as any),
+                                                ]}
+                                              >
+                                                <View
+                                                  style={{
+                                                    flexDirection: 'row',
+                                                    alignItems: 'center',
+                                                    justifyContent: 'space-between',
+                                                  }}
+                                                >
+                                                  <Text
+                                                    style={[
+                                                      styles.gsDropdownItemTitle,
+                                                      {
+                                                        color: isFocused
+                                                          ? palette.toolbarActiveText
+                                                          : palette.cellText,
+                                                        fontWeight: active ? '700' : '600',
+                                                      },
+                                                    ]}
+                                                  >
+                                                    {opt.label}
+                                                  </Text>
+                                                  {active && !opt.disabled ? (
+                                                    <Text
+                                                      style={{
+                                                        color: isFocused
+                                                          ? palette.toolbarActiveText
+                                                          : resolvedAccent,
+                                                        fontSize: 12,
+                                                        fontWeight: '700',
+                                                        marginLeft: 8,
+                                                      }}
+                                                    >
+                                                      ✓
+                                                    </Text>
+                                                  ) : null}
+                                                </View>
+                                                <Text
+                                                  style={[
+                                                    styles.gsDropdownItemDesc,
+                                                    { color: palette.mutedText },
+                                                  ]}
+                                                >
+                                                  {opt.disabled
+                                                    ? 'Available for single-sheet CSV, TSV, or TXT files.'
+                                                    : opt.desc}
+                                                </Text>
+                                              </TouchableOpacity>
+                                            );
+                                          })}
+                                        </ScrollView>
+                                      </View>
+                                    )}
+                                  </View>
+
+                                  {/* Column 2: Separator type (Shown ONLY for CSV / TSV / TXT) */}
+                                  {isDelimited && (
+                                    <View
+                                      style={[
+                                        isCompact ? { width: '100%' } : { flex: 1 },
+                                        {
+                                          position: 'relative',
+                                          zIndex: importOpenMenu === 'separator' ? 90 : 10,
+                                        },
+                                      ]}
+                                    >
+                                      <Text style={[styles.gsFieldLabel, { color: palette.mutedText }]}>
+                                        Separator type
+                                      </Text>
+                                      <TouchableOpacity
+                                        activeOpacity={0.8}
+                                        onPress={(e: any) => {
+                                          e?.stopPropagation?.();
+                                          setImportOpenMenu((prev) =>
+                                            prev === 'separator' ? 'none' : 'separator'
+                                          );
+                                        }}
+                                        {...(Platform.OS === 'web'
+                                          ? ({
+                                              onKeyDown: (ev: any) => {
+                                                if (
+                                                  ev.key === 'ArrowDown' ||
+                                                  ev.key === 'Enter' ||
+                                                  ev.key === ' '
+                                                ) {
+                                                  ev.preventDefault();
+                                                  ev.stopPropagation();
+                                                  setImportOpenMenu('separator');
+                                                  if (ev.key === 'ArrowDown') {
+                                                    requestAnimationFrame(() => setMenuFocusIdx(0));
+                                                  }
+                                                }
+                                              },
+                                            } as any)
+                                          : {})}
+                                        style={[
+                                          styles.gsSelectTrigger,
+                                          {
+                                            backgroundColor: palette.inputBg,
+                                            borderColor:
+                                              importOpenMenu === 'separator'
+                                                ? resolvedAccent
+                                                : palette.border,
+                                          },
+                                          Platform.OS === 'web' &&
+                                            ({ outlineStyle: 'none', outlineWidth: 0 } as any),
+                                        ]}
+                                      >
+                                        <Text
+                                          numberOfLines={1}
+                                          style={[
+                                            styles.gsSelectTriggerText,
+                                            { color: palette.cellText },
+                                          ]}
+                                        >
+                                          {selectedSepObj.label}
+                                        </Text>
+                                        <Text style={{ color: palette.mutedText, fontSize: 12, marginLeft: 6 }}>
+                                          ▾
+                                        </Text>
+                                      </TouchableOpacity>
+                                      <Text style={[styles.gsHelperMini, { color: palette.mutedText }]}>
+                                        {selectedSepObj.desc}
+                                      </Text>
+
+                                      {importOpenMenu === 'separator' && (
+                                        <View
+                                          style={[
+                                            styles.gsDropdownMenu,
+                                            isNativeMobile && {
+                                              position: 'relative',
+                                              top: 0,
+                                              marginTop: 6,
+                                              width: '100%',
+                                              elevation: 4,
+                                            },
+                                            {
+                                              backgroundColor: palette.popoverBg,
+                                              borderColor: palette.border,
+                                              minWidth: isNativeMobile ? undefined : Math.min(230, modalW),
+                                            },
+                                          ]}
+                                        >
+                                          <ScrollView
+                                            ref={menuScrollRef}
+                                            nestedScrollEnabled={true}
+                                            style={{ maxHeight: 240 }}
+                                            onLayout={(e) => {
+                                              menuScrollViewportHRef.current =
+                                                e.nativeEvent.layout.height;
+                                            }}
+                                            onScroll={(e) => {
+                                              menuScrollOffsetRef.current =
+                                                e.nativeEvent.contentOffset.y;
+                                            }}
+                                            scrollEventThrottle={16}
+                                            showsVerticalScrollIndicator={true}
+                                            {...(Platform.OS === 'web'
+                                              ? ({ onMouseLeave: () => setMenuFocusIdx(-1) } as any)
+                                              : {})}
+                                          >
+                                            {separatorOptions.map((opt, idx) => {
+                                              const active = importSeparatorMode === opt.key;
+                                              const isFocused = menuFocusIdx === idx;
+                                              return (
+                                                <TouchableOpacity
+                                                  key={opt.key}
+                                                  onPress={(e: any) => {
+                                                    e?.stopPropagation?.();
+                                                    setImportSeparatorMode(opt.key);
+                                                    setImportOpenMenu('none');
+                                                  }}
+                                                  onLayout={(e) => {
+                                                    menuItemPosRef.current[idx] = {
+                                                      y: e.nativeEvent.layout.y,
+                                                      h: e.nativeEvent.layout.height,
+                                                    };
+                                                  }}
+                                                  {...(Platform.OS === 'web'
+                                                    ? ({
+                                                        onMouseEnter: () => setMenuFocusIdx(idx),
+                                                      } as any)
+                                                    : {})}
+                                                  style={[
+                                                    styles.gsDropdownItem,
+                                                    isFocused && {
+                                                      backgroundColor: palette.toolbarActiveBg,
+                                                    },
+                                                    Platform.OS === 'web' &&
+                                                      ({
+                                                        outlineStyle: 'none',
+                                                        outlineWidth: 0,
+                                                      } as any),
+                                                  ]}
+                                                >
+                                                  <View
+                                                    style={{
+                                                      flexDirection: 'row',
+                                                      alignItems: 'center',
+                                                      justifyContent: 'space-between',
+                                                    }}
+                                                  >
+                                                    <Text
+                                                      style={[
+                                                        styles.gsDropdownItemTitle,
+                                                        {
+                                                          color: isFocused
+                                                            ? palette.toolbarActiveText
+                                                            : palette.cellText,
+                                                          fontWeight: active ? '700' : '600',
+                                                        },
+                                                      ]}
+                                                    >
+                                                      {opt.label}
+                                                    </Text>
+                                                    {active ? (
+                                                      <Text
+                                                        style={{
+                                                          color: isFocused
+                                                            ? palette.toolbarActiveText
+                                                            : resolvedAccent,
+                                                          fontSize: 12,
+                                                          fontWeight: '700',
+                                                          marginLeft: 8,
+                                                        }}
+                                                      >
+                                                        ✓
+                                                      </Text>
+                                                    ) : null}
+                                                  </View>
+                                                  <Text
+                                                    style={[
+                                                      styles.gsDropdownItemDesc,
+                                                      { color: palette.mutedText },
+                                                    ]}
+                                                  >
+                                                    {opt.desc}
+                                                  </Text>
+                                                </TouchableOpacity>
+                                              );
+                                            })}
+                                          </ScrollView>
+                                        </View>
+                                      )}
+                                    </View>
+                                  )}
+                                </View>
+                              )}
+
+                              {/* Custom Separator Input (only when Delimited + Custom) */}
+                              {stagedImportFile && isDelimited && importSeparatorMode === 'custom' && (
+                                <View style={{ marginBottom: 12, zIndex: 1 }}>
+                                  <Text style={[styles.gsFieldLabel, { color: palette.mutedText }]}>
+                                    Custom separator character
+                                  </Text>
+                                  <TextInput
+                                    value={importCustomSeparator}
+                                    onChangeText={setImportCustomSeparator}
+                                    placeholder="e.g. | or ~"
+                                    placeholderTextColor={palette.mutedText}
+                                    maxLength={4}
+                                    style={[
+                                      styles.renameInput,
+                                      {
+                                        marginBottom: 0,
+                                        width: 140,
+                                        backgroundColor: palette.inputBg,
+                                        borderColor: palette.border,
+                                        color: palette.cellText,
+                                      },
+                                    ]}
+                                  />
+                                </View>
+                              )}
+
+                              {/* Checkbox: Convert text to numbers, dates, and formulas (Delimited only) */}
+                              {stagedImportFile && isDelimited && (
+                                <TouchableOpacity
+                                  activeOpacity={0.75}
+                                  onPress={() => setImportConvertText((v) => !v)}
+                                  style={[styles.gsCheckboxRow, { zIndex: 1 }]}
+                                >
+                                  <View
+                                    style={[
+                                      styles.gsCheckboxBox,
+                                      {
+                                        backgroundColor: importConvertText
+                                          ? '#15803d'
+                                          : 'transparent',
+                                        borderColor: importConvertText
+                                          ? '#15803d'
+                                          : palette.border,
+                                      },
+                                    ]}
+                                  >
+                                    {importConvertText ? (
+                                      <Text style={{ color: '#ffffff', fontSize: 12, fontWeight: '800' }}>
+                                        ✓
+                                      </Text>
+                                    ) : null}
+                                  </View>
+                                  <View style={{ flex: 1 }}>
+                                    <Text style={[styles.gsCheckboxLabel, { color: palette.cellText }]}>
+                                      Convert text to numbers, dates, and formulas
+                                    </Text>
+                                    <Text style={[styles.gsHelperMini, { color: palette.mutedText, marginTop: 2 }]}>
+                                      Parses numeric values, currencies, percents, and =formulas automatically.
+                                    </Text>
+                                  </View>
+                                </TouchableOpacity>
+                              )}
+
+                              {importError ? (
+                                <Text
+                                  style={{
+                                    color: palette.errorText,
+                                    fontSize: 12,
+                                    fontWeight: '600',
+                                    marginTop: 6,
+                                  }}
+                                >
+                                  {importError}
+                                </Text>
+                              ) : null}
+
+                              {/* Footer Action Row matching Google Sheets */}
+                              <View style={[styles.gsModalFooter, { zIndex: 1 }]}>
+                                {stagedImportFile ? (
+                                  <TouchableOpacity
+                                    onPress={handleConfirmStagedImport}
+                                    style={[
+                                      styles.gsImportPrimaryBtn,
+                                      { backgroundColor: darkMode ? '#16a34a' : '#137333' },
+                                    ]}
+                                  >
+                                    <Text style={styles.gsImportPrimaryText}>
+                                      Import data
+                                    </Text>
+                                  </TouchableOpacity>
+                                ) : null}
+                                <TouchableOpacity
+                                  onPress={closePopover}
+                                  style={[
+                                    styles.gsCancelBtn,
+                                    {
+                                      borderColor: palette.border,
+                                      backgroundColor: palette.inputBg,
+                                    },
+                                  ]}
+                                >
+                                  <Text style={{ color: darkMode ? '#4ade80' : '#137333', fontWeight: '600', fontSize: 13 }}>
+                                    Cancel
+                                  </Text>
+                                </TouchableOpacity>
+                              </View>
+                            </ScrollView>
+                          );
+                        })()}
+
                       {activePopover === 'csvModal' &&
                         (() => {
                           menuControllerRef.current = {
@@ -5923,11 +8415,12 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                             actions: [],
                             close: closePopover,
                           };
+                          const modalW = Math.min(360, winW - 32);
                           return (
-                            <View style={{ width: 320, maxHeight: 360 }}>
+                            <View style={{ width: modalW, maxHeight: 400 }}>
                               <View style={styles.popoverHeaderRow}>
-                                <Text style={[styles.popoverTitle, { color: palette.cellText }]}>
-                                  CSV Export ({activeSheet.name})
+                                <Text style={[styles.popoverTitle, { color: palette.cellText, marginBottom: 0 }]}>
+                                  {exportPreviewMeta.title}
                                 </Text>
                                 <TouchableOpacity onPress={closePopover}>
                                   <Text style={{ color: resolvedAccent, fontWeight: '700' }}>
@@ -5950,6 +8443,154 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                                   {csvExportText || '(Empty sheet)'}
                                 </Text>
                               </ScrollView>
+                              <View style={styles.previewActionRow}>
+                                {Platform.OS === 'web' && (
+                                  <TouchableOpacity
+                                    onPress={async () => {
+                                      try {
+                                        const nav = (globalThis as any).navigator;
+                                        if (nav?.clipboard?.writeText) {
+                                          await nav.clipboard.writeText(csvExportText);
+                                          setExportCopyFeedback(true);
+                                          setTimeout(() => setExportCopyFeedback(false), 1800);
+                                        }
+                                      } catch {
+                                        // ignore clipboard denial
+                                      }
+                                    }}
+                                    style={[
+                                      styles.previewActionBtn,
+                                      {
+                                        backgroundColor: palette.inputBg,
+                                        borderColor: palette.border,
+                                      },
+                                    ]}
+                                  >
+                                    <Text style={{ color: palette.cellText, fontSize: 12, fontWeight: '600' }}>
+                                      {exportCopyFeedback ? 'Copied!' : 'Copy Text'}
+                                    </Text>
+                                  </TouchableOpacity>
+                                )}
+                                {Platform.OS === 'web' && (
+                                  <TouchableOpacity
+                                    onPress={() =>
+                                      triggerWebDownload(
+                                        csvExportText,
+                                        exportPreviewMeta.filename,
+                                        exportPreviewMeta.mime
+                                      )
+                                    }
+                                    style={[
+                                      styles.previewActionBtn,
+                                      {
+                                        backgroundColor: resolvedAccent,
+                                        borderColor: resolvedAccent,
+                                      },
+                                    ]}
+                                  >
+                                    <Text style={{ color: '#ffffff', fontSize: 12, fontWeight: '700' }}>
+                                      Download {exportPreviewMeta.filename}
+                                    </Text>
+                                  </TouchableOpacity>
+                                )}
+                              </View>
+                            </View>
+                          );
+                        })()}
+
+                      {activePopover === 'resizeModal' &&
+                        resizeModalState &&
+                        (() => {
+                          const applyResize = () => {
+                            const n = parseInt(resizeModalState.valueText, 10);
+                            if (!isNaN(n) && n > 0) {
+                              if (resizeModalState.kind === 'col') {
+                                setColWidthsBase(resizeModalState.indices, n);
+                              } else {
+                                setRowHeightsBase(resizeModalState.indices, n);
+                              }
+                            }
+                            setActivePopover('none');
+                            setResizeModalState(null);
+                            focusGridContainer();
+                          };
+                          menuControllerRef.current = {
+                            cols: 1,
+                            actions: [],
+                            close: closePopover,
+                          };
+                          return (
+                            <View style={{ width: Math.min(280, winW - 56) }}>
+                              <Text style={[styles.popoverTitle, { color: palette.cellText }]}>
+                                {resizeModalState.title}
+                              </Text>
+                              <Text style={[styles.gsFieldLabel, { color: palette.mutedText }]}>
+                                {resizeModalState.kind === 'col'
+                                  ? 'Column width in pixels (44 – 640)'
+                                  : 'Row height in pixels (24 – 320)'}
+                              </Text>
+                              <TextInput
+                                autoFocus
+                                keyboardType="number-pad"
+                                value={resizeModalState.valueText}
+                                onChangeText={(t) =>
+                                  setResizeModalState((prev) =>
+                                    prev ? { ...prev, valueText: t.replace(/[^0-9]/g, '') } : prev
+                                  )
+                                }
+                                onSubmitEditing={applyResize}
+                                style={[
+                                  styles.renameInput,
+                                  {
+                                    backgroundColor: palette.inputBg,
+                                    borderColor: resolvedAccent,
+                                    color: palette.cellText,
+                                  },
+                                ]}
+                              />
+                              <View
+                                style={{
+                                  flexDirection: 'row',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'center',
+                                  gap: 6,
+                                }}
+                              >
+                                <TouchableOpacity
+                                  onPress={() => {
+                                    if (resizeModalState.kind === 'col') {
+                                      handleAutoFitCols(resizeModalState.indices);
+                                    } else {
+                                      setRowHeightsBase(resizeModalState.indices, null);
+                                    }
+                                    setActivePopover('none');
+                                    setResizeModalState(null);
+                                    focusGridContainer();
+                                  }}
+                                  style={[
+                                    styles.previewActionBtn,
+                                    {
+                                      borderColor: palette.border,
+                                      backgroundColor: palette.toolbarBtnBg,
+                                    },
+                                  ]}
+                                >
+                                  <Text style={{ color: palette.cellText, fontSize: 12, fontWeight: '600' }}>
+                                    {resizeModalState.kind === 'col' ? 'Fit to data' : 'Reset'}
+                                  </Text>
+                                </TouchableOpacity>
+                                <View style={{ flexDirection: 'row', gap: 6 }}>
+                                  <TouchableOpacity onPress={closePopover} style={styles.renameCancelBtn}>
+                                    <Text style={{ color: palette.mutedText, fontWeight: '600' }}>Cancel</Text>
+                                  </TouchableOpacity>
+                                  <TouchableOpacity
+                                    onPress={applyResize}
+                                    style={[styles.renameSaveBtn, { backgroundColor: resolvedAccent }]}
+                                  >
+                                    <Text style={{ color: '#ffffff', fontWeight: '700' }}>OK</Text>
+                                  </TouchableOpacity>
+                                </View>
+                              </View>
                             </View>
                           );
                         })()}
@@ -5963,7 +8604,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                             close: closePopover,
                           };
                           return (
-                            <View style={{ width: 260 }}>
+                            <View style={{ width: Math.min(264, winW - 56) }}>
                               <View style={styles.popoverHeaderRow}>
                                 <Text
                                   style={[
@@ -6013,6 +8654,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                     </Pressable>
                   )}
                 </Pressable>
+                </KeyboardAvoidingView>
               </Modal>
             );
           })()}
@@ -6156,6 +8798,34 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                     { type: 'divider' },
                     {
                       type: 'item',
+                      icon: '↔',
+                      label: `Resize ${colRangeStr}...`,
+                      onSelect: () => {
+                        const colsList: number[] = [];
+                        for (let c = b.minCol; c <= b.maxCol; c++) colsList.push(c);
+                        const curBaseW = activeSheet.colWidths?.[b.minCol] ?? cellWidth;
+                        setResizeModalState({
+                          kind: 'col',
+                          indices: colsList,
+                          title: `Resize ${colRangeStr}`,
+                          defaultPx: cellWidth,
+                          valueText: String(curBaseW),
+                        });
+                        setActivePopover('resizeModal');
+                      },
+                    },
+                    {
+                      type: 'item',
+                      icon: '⇔',
+                      label: `Auto-fit ${colRangeStr}`,
+                      onSelect: () => {
+                        const colsList: number[] = [];
+                        for (let c = b.minCol; c <= b.maxCol; c++) colsList.push(c);
+                        handleAutoFitCols(colsList);
+                      },
+                    },
+                    {
+                      type: 'item',
                       icon: '◔',
                       label: 'Column stats',
                       onSelect: () => handleShowColStats(contextMenu.targetCol),
@@ -6202,6 +8872,24 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                       label: `Delete ${rowRangeStr}`,
                       danger: true,
                       onSelect: () => handleDeleteRowsRange(b.minRow, selRows),
+                    },
+                    {
+                      type: 'item',
+                      icon: '↕',
+                      label: `Resize ${rowRangeStr}...`,
+                      onSelect: () => {
+                        const rowsList: number[] = [];
+                        for (let r = b.minRow; r <= b.maxRow; r++) rowsList.push(r);
+                        const curBaseH = activeSheet.rowHeights?.[b.minRow] ?? cellHeight;
+                        setResizeModalState({
+                          kind: 'row',
+                          indices: rowsList,
+                          title: `Resize ${rowRangeStr}`,
+                          defaultPx: cellHeight,
+                          valueText: String(curBaseH),
+                        });
+                        setActivePopover('resizeModal');
+                      },
                     },
                     {
                       type: 'item',
@@ -6323,8 +9011,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                   },
                 };
 
-                const winW = Platform.OS === 'web' ? ((globalThis as any).window?.innerWidth || 1000) : 380;
-                const winH = Platform.OS === 'web' ? ((globalThis as any).window?.innerHeight || 720) : 700;
+                const winW = Platform.OS === 'web' ? ((globalThis as any).window?.innerWidth || 1000) : windowWidth;
+                const winH = Platform.OS === 'web' ? ((globalThis as any).window?.innerHeight || 720) : windowHeight;
                 const estHeight = Math.min(480, menuItems.length * 36 + 24);
                 const posX = Math.max(8, Math.min(winW - 268, contextMenu.x));
                 const posY = Math.max(8, Math.min(winH - estHeight - 12, contextMenu.y));
@@ -6338,6 +9026,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                         backgroundColor: palette.popoverBg,
                         borderColor: palette.border,
                       },
+                      Platform.OS !== 'web' && {
+                        width: Math.min(300, winW - 32),
+                        maxHeight: Math.min(480, winH - 64),
+                      },
                       Platform.OS === 'web' &&
                         ({
                           position: 'fixed',
@@ -6350,6 +9042,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                     ]}
                   >
                     <ScrollView
+                      nestedScrollEnabled={true}
+                      keyboardShouldPersistTaps="handled"
                       ref={menuScrollRef}
                       onLayout={(e) => {
                         menuScrollViewportHRef.current = e.nativeEvent.layout.height;
@@ -6452,27 +9146,42 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         )}
 
         {/* Web-only Floating Toolbar Tooltip with Shortcut */}
-        {Platform.OS === 'web' && tooltip && (
-          <View
-            pointerEvents="none"
-            style={[
-              styles.tooltipBox,
-              {
-                left: tooltip.x,
-                top: tooltip.y,
-                backgroundColor: darkMode ? '#27272a' : '#18181b',
-                borderColor: darkMode ? '#3f3f46' : '#27272a',
-              },
-            ]}
-          >
-            <Text style={styles.tooltipText}>{tooltip.label}</Text>
-            {tooltip.shortcut ? (
-              <View style={styles.tooltipShortcutBadge}>
-                <Text style={styles.tooltipShortcutText}>{tooltip.shortcut}</Text>
+        {Platform.OS === 'web' &&
+          tooltip &&
+          (() => {
+            const g = globalThis as any;
+            const winW = g.window?.innerWidth || 1200;
+            const w = tooltipWidth ?? tooltip.estW ?? 140;
+            const left = Math.max(8, Math.min(winW - w - 8, tooltip.x - w / 2));
+            return (
+              <View
+                pointerEvents="none"
+                onLayout={(e) => {
+                  const measured = e.nativeEvent.layout.width;
+                  if (measured > 0 && Math.abs((tooltipWidth ?? 0) - measured) > 0.5) {
+                    setTooltipWidth(measured);
+                  }
+                }}
+                style={[
+                  styles.tooltipBox,
+                  {
+                    position: 'fixed' as any,
+                    left,
+                    top: tooltip.y,
+                    backgroundColor: darkMode ? '#27272a' : '#18181b',
+                    borderColor: darkMode ? '#3f3f46' : '#27272a',
+                  },
+                ]}
+              >
+                <Text style={styles.tooltipText}>{tooltip.label}</Text>
+                {tooltip.shortcut ? (
+                  <View style={styles.tooltipShortcutBadge}>
+                    <Text style={styles.tooltipShortcutText}>{tooltip.shortcut}</Text>
+                  </View>
+                ) : null}
               </View>
-            ) : null}
-          </View>
-        )}
+            );
+          })()}
 
         {renamingSheetId && (
           <Modal
@@ -6481,6 +9190,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             visible={true}
             onRequestClose={() => setRenamingSheetId(null)}
           >
+            <KeyboardAvoidingView
+              behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+              style={{ flex: 1 }}
+            >
             <Pressable
               style={styles.modalBackdrop}
               onPress={() => setRenamingSheetId(null)}
@@ -6489,7 +9202,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 style={[
                   styles.popoverCard,
                   {
-                    width: 260,
+                    width: Math.min(280, windowWidth - 48),
                     backgroundColor: palette.popoverBg,
                     borderColor: palette.border,
                   },
@@ -6529,6 +9242,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 </View>
               </Pressable>
             </Pressable>
+            </KeyboardAvoidingView>
           </Modal>
         )}
       </KeyboardAvoidingView>
@@ -7239,6 +9953,157 @@ const styles = StyleSheet.create({
     padding: 10,
     maxHeight: 240,
   },
+  exportOptionRow: {
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 6,
+  },
+  exportOptionTitle: {
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  exportOptionSub: {
+    fontSize: 11,
+    marginTop: 1,
+  },
+  exportDivider: {
+    height: 1,
+    marginVertical: 5,
+  },
+  importDialogCard: {
+    overflow: 'visible',
+    padding: 20,
+    borderRadius: 12,
+  },
+  gsModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 14,
+  },
+  gsModalTitle: {
+    fontSize: 19,
+    fontWeight: '600',
+  },
+  gsFieldLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    marginBottom: 5,
+  },
+  gsFileName: {
+    fontSize: 14.5,
+    fontWeight: '700',
+  },
+  gsShortDesc: {
+    fontSize: 11.5,
+    lineHeight: 16,
+    marginTop: 4,
+  },
+  gsDropdownRow: {
+    gap: 14,
+    marginBottom: 14,
+    overflow: 'visible',
+  },
+  gsSelectTrigger: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderWidth: 1,
+    borderRadius: 6,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+  },
+  gsSelectTriggerText: {
+    fontSize: 13,
+    fontWeight: '500',
+    flex: 1,
+  },
+  gsHelperMini: {
+    fontSize: 10.5,
+    lineHeight: 14,
+    marginTop: 4,
+  },
+  gsDropdownMenu: {
+    position: 'absolute',
+    top: 60,
+    left: 0,
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingVertical: 4,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.22,
+    shadowRadius: 16,
+    elevation: 20,
+    zIndex: 9999,
+  },
+  gsDropdownItem: {
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginHorizontal: 4,
+    borderRadius: 6,
+  },
+  gsDropdownItemTitle: {
+    fontSize: 13,
+  },
+  gsDropdownItemDesc: {
+    fontSize: 10.5,
+    marginTop: 2,
+  },
+  gsCheckboxRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    marginBottom: 14,
+  },
+  gsCheckboxBox: {
+    width: 18,
+    height: 18,
+    borderRadius: 4,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 1,
+  },
+  gsCheckboxLabel: {
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  gsModalFooter: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 8,
+  },
+  gsImportPrimaryBtn: {
+    paddingHorizontal: 18,
+    paddingVertical: 9,
+    borderRadius: 6,
+  },
+  gsImportPrimaryText: {
+    color: '#ffffff',
+    fontSize: 13.5,
+    fontWeight: '600',
+  },
+  gsCancelBtn: {
+    paddingHorizontal: 16,
+    paddingVertical: 8.5,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
+  previewActionRow: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 8,
+    marginTop: 10,
+  },
+  previewActionBtn: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
   renameInput: {
     borderWidth: 1.5,
     borderRadius: 6,
@@ -7317,7 +10182,6 @@ const styles = StyleSheet.create({
   },
   tooltipBox: {
     position: 'absolute',
-    transform: [{ translateX: -50 }],
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
@@ -7325,7 +10189,7 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
     borderRadius: 6,
     borderWidth: 1,
-    zIndex: 999,
+    zIndex: 9999,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 3 },
     shadowOpacity: 0.24,

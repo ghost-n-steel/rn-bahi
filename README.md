@@ -3,85 +3,42 @@
 </p>
 
 <p align="center">
-  <img src="docs/logo.svg" alt="rn-bahi logo" width="64" height="64" />
+  <img src="https://img.shields.io/badge/version-1.0.0-6366f1?style=flat-square&logo=semanticrelease&logoColor=white" alt="Version 1.0.0" />
+  <img src="https://img.shields.io/badge/TypeScript-Strict-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" />
+  <img src="https://img.shields.io/badge/iOS%20%7C%20Android%20%7C%20Web-10b981?style=flat-square&logo=react&logoColor=white" alt="Platforms" />
+  <img src="https://img.shields.io/badge/Expo-Ready-1C1E24?style=flat-square&logo=expo&logoColor=white" alt="Expo Ready" />
+  <img src="https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square" alt="License MIT" />
 </p>
 
 <p align="center">
-  <strong>A Touch-First &amp; Web-Ready Spreadsheet Engine for React Native (iOS, Android &amp; Web)</strong><br />
-  2D-Virtualized 1,000×1,000 Grid · Zero Runtime Dependencies · Recursive-Descent Formulas · Built by <strong>Ghost &amp; Steel</strong>
-</p>
-
-<p align="center">
-  <a href="https://github.com/ghost-n-steel/rn-bahi/blob/dev/package.json">
-    <img src="https://img.shields.io/badge/version-1.0.0-6366f1?style=flat-square&logo=semanticrelease&logoColor=white" alt="Version 1.0.0" />
-  </a>
-  <a href="https://www.typescriptlang.org/">
-    <img src="https://img.shields.io/badge/TypeScript-Strict-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript Strict" />
-  </a>
-  <img src="https://img.shields.io/badge/Runtime%20Deps-Zero-10b981?style=flat-square" alt="Zero Runtime Dependencies" />
-  <img src="https://img.shields.io/badge/Platforms-iOS%20%7C%20Android%20%7C%20Web-10b981?style=flat-square&logo=react&logoColor=white" alt="Platforms: iOS | Android | Web" />
-  <img src="https://img.shields.io/badge/Expo-Compatible-1C1E24?style=flat-square&logo=expo&logoColor=white" alt="Expo Compatible" />
-  <a href="https://opensource.org/licenses/MIT">
-    <img src="https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square" alt="License: MIT" />
-  </a>
-</p>
-
-<p align="center">
-  <a href="#interactive-showcase">Interactive Showcase</a> •
-  <a href="#features">Features</a> •
-  <a href="#documentation--pdf">Architecture &amp; PDF Docs</a> •
-  <a href="#installation">Installation</a> •
-  <a href="#quick-start">Quick Start</a> •
-  <a href="#api-reference">API Reference</a> •
-  <a href="#running-the-example-expo--web">Example App</a>
+  <a href="#showcase">Showcase</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#installation">Installation</a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#import--export">Import &amp; Export</a> ·
+  <a href="#controls">Controls</a> ·
+  <a href="#api">API</a>
 </p>
 
 ---
 
-## Interactive Showcase
-
-> **Cross-platform ledger ergonomics out of the box:** drag or hold-and-slide to select cell ranges, grab selection edges to move cells/rows/columns cleanly, style with 10 visual Google Sheets–style border diagrams, and control every anchored dropdown via keyboard (`↑` `↓` `←` `→` `PgUp` `PgDn` `Home` `End` `Enter` `Esc`).
+## Showcase
 
 <p align="center">
-  <img src="docs/spreadsheet-demo.svg" alt="Animated showcase of rn-bahi range selection, anchored keyboard dropdowns, and mobile touch controls" width="100%" />
+  <img src="docs/spreadsheet-demo.svg" alt="rn-bahi interactive column resize, import dialog, and mobile touch showcase" width="100%" />
 </p>
 
 ---
 
 ## Features
 
-- **2D-Virtualized Grid (1,000 × 1,000+ Ready)**
-  - Defaults to **A–Z (26 cols) × 1–50 rows** and scales smoothly via `FlatList` vertical windowing + horizontal column windowing (`colWindow` + overscan) + zero-churn memoized rows & cells.
-  - Synchronized pinned column headers (`A..ALL`), row numbers with `▾` action carets, and crisp `1px` mobile-visible gridlines.
-- **Formatting Toolbar & Visual Borders**
-  - Undo / Redo (`Ctrl+Z` / `Ctrl+Y`), Bold (`Ctrl+B`), Italic (`Ctrl+I`), Strikethrough (`Alt+Shift+5`), Align Left/Center/Right, Currency (`$`), Percent (`%`), Decimal Precision (`.0←` / `.00→`), Font Size, Text & Fill Color Palettes, `Tx` Clear Formatting, Zoom (`75%–150%`), CSV Export, `∑ Formulas` quick-insert guide, and Web shortcut tooltips.
-  - **10 Visual Cell Border Presets** (`All`, `Inner`, `Horizontal`, `Vertical`, `Outer`, `Left`, `Top`, `Right`, `Bottom`, `Clear`) + border color swatches matching Google Sheets.
-- **Excel-Style Move, Context Menus & Touch Hold-to-Select**
-  - Drag to select multi-cell ranges (`Sum` & `Avg` calculated live in the dock), grab any selection edge on Web to move blocks cleanly, or drag row/column headers.
-  - **Mobile Touch**: hold a cell (`300ms`) and slide across the grid to select multi-cell ranges seamlessly; tap-and-hold without sliding opens the cell action sheet.
-  - Right-click context menus (`Cut`, `Copy`, `Paste`, `Paste values only`, `Insert/Delete/Move` rows & columns, `Sort A–Z / Z–A`, `Column stats`, `Clear`).
-- **Anchored Keyboard-Controlled Dropdowns & Instant Web Navigation**
-  - `≡` (**All Sheets**), `Sheet1 ▾` (**Sheet Menu** with tab colors, Rename, Duplicate, Clear, Delete, Move Left/Right), `⊞` Borders, Color Pickers, and Zoom anchor directly next to their trigger on Web and support full keyboard arrow navigation + auto-scroll.
-  - Press `ArrowUp/Down/Left/Right`, `Shift+Arrow`, `Tab`, `Enter`, `PageUp/PageDown`, `Home/End`, or start typing on Web right away without clicking or focusing inputs first.
-- **Zero-`eval` Recursive-Descent Formula Engine (30+ Functions)**
-  - **Aggregations**: `SUM`, `AVG` / `AVERAGE`, `COUNT`, `COUNTA`, `COUNTBLANK`, `MIN`, `MAX`, `MEDIAN`, `PRODUCT`, `SUMPRODUCT`.
-  - **Logic & Conditionals**: `IF`, `IFS`, `IFERROR`, `SUMIF`, `COUNTIF`, `AVERAGEIF`, `AND`, `OR`, `NOT`, `XOR`.
-  - **Math, Text & Date**: `ROUND`, `ROUNDUP`, `ROUNDDOWN`, `FLOOR`, `CEIL`, `ABS`, `MOD`, `POWER`, `SQRT`, `CONCAT`, `UPPER`, `LOWER`, `PROPER`, `LEN`, `TRIM`, `LEFT`, `RIGHT`, `MID`, `SUBSTITUTE`, `TODAY`, `NOW`.
-  - Cross-sheet references (`=Sheet2!A1`), `$A$1` absolute anchors, automatic formula reference shifting when rows/columns move, and circular dependency guards (`#CIRCULAR!`).
-- **Adaptive Dark/Light Theme & Persistence**
-  - Single-icon `☀` / `☾` toggle switches Zinc/Indigo light & dark modes and persists workbooks automatically via `persistKey`.
-
----
-
-## Documentation & PDF
-
-Detailed technical documentation covering all dependencies, exact execution entry points (`src/` vs `lib/` vs `example/metro.config.js`), module architecture, formula engine internals, and API contracts is available inside [`docs/`](docs/):
-
-| Document | Format | Description |
-| :--- | :--- | :--- |
-| [**Technical Architecture & Developer Guide**](docs/DOCUMENTATION.md) | Markdown | Complete architecture, dependency table, execution flow, core engines & API. |
-| [**`rn-bahi-documentation.pdf`**](docs/rn-bahi-documentation.pdf) | PDF | Formatted offline printable architecture & developer manual. |
-| [**Stress Test & v2 Roadmap**](docs/STRESS_TEST_AND_V2_ROADMAP.md) | Markdown | 1,000 × 1,000 benchmark metrics and architectural roadmap. |
+- **2D-Virtualized Grid** — `FlatList` row windowing + horizontal column windowing (`O(log N)` prefix-sum offsets), scaling smoothly past 1,000 × 1,000 cells.
+- **Column & Row Resize / Move** — Drag header edges to resize with live `px` guide, double-click to auto-fit, grab headers or use `▾` menus to reorder blocks and rewrite dependent `=formulas` automatically.
+- **Google Sheets–Style Import** — Click `↑ Import` to open your device file picker directly, then configure target placement (`Create new spreadsheet`, `Insert new sheet(s)`, `Replace`, `Append`, `At selection`), separator, and type detection.
+- **Multi-Format Export** — Export binary Excel (`.xlsx` via SheetJS `@e965/xlsx`), multi-page printable `.pdf`, `.csv` (evaluated or formula mode), `.tsv`, Excel XML (`.xls`), HTML tables, and lossless multi-sheet `.json`.
+- **Rich Formatting & 10 Visual Borders** — Undo/Redo, Bold, Italic, Strikethrough, Alignment, Currency/Percent/Decimal formatting, Font size, Color palettes, 5×2 border presets + border colors, Zoom (`75%–150%`), and Dark/Light theme.
+- **Zero-`eval` Formula Engine (30+ Functions)** — `SUM`, `AVG`, `MIN`, `MAX`, `IF`, `IFS`, `IFERROR`, `SUMIF`, `COUNTIF`, `MEDIAN`, `ROUND`, `CONCAT`, `TODAY`, cross-sheet refs (`Sheet2!A1`), and circular dependency protection.
+- **Mobile & Web Native** — Long-press & slide multi-cell range selection on touchscreens, header `▾` touch action sheets, full keyboard arrow/shortcut navigation on Web, and `persistKey` storage.
 
 ---
 
@@ -90,12 +47,12 @@ Detailed technical documentation covering all dependencies, exact execution entr
 ```bash
 npm install rn-bahi
 # or
-yarn add rn-bahi
-# or
 npx expo install rn-bahi
 ```
 
-> **Zero native linking required** — depends only on `react >= 18.0.0` and `react-native >= 0.70.0`.
+> Works out of the box with `react >= 18.0.0` and `react-native >= 0.70.0` (no native linking required).
+>
+> For native mobile **device file picking & export sharing**, wire `expo-document-picker`, `expo-file-system`, and `expo-sharing` via `onPickImportFile` and `onExportFile` (see [`example/App.tsx`](example/App.tsx)).
 
 ---
 
@@ -103,14 +60,14 @@ npx expo install rn-bahi
 
 ```tsx
 import React, { useRef } from 'react';
-import { SafeAreaView, StyleSheet } from 'react-native';
+import { SafeAreaView } from 'react-native';
 import { BahiSpreadsheet, BahiSpreadsheetRef } from 'rn-bahi';
 
-export default function LedgerScreen() {
+export default function App() {
   const sheetRef = useRef<BahiSpreadsheetRef>(null);
 
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={{ flex: 1 }}>
       <BahiSpreadsheet
         ref={sheetRef}
         rows={50}
@@ -118,104 +75,144 @@ export default function LedgerScreen() {
         initialData={{
           A1: 'Item',
           B1: 'Amount',
-          A2: 'Supplies',
-          B2: '1250',
+          A2: 'Paper',
+          B2: '450',
           A3: 'Total',
           B3: '=SUM(B2:B2)',
         }}
-        onChange={(updatedGrid) => {
-          console.log('Grid updated:', updatedGrid);
-        }}
-        onSelectCell={(cellId, rawVal, compVal) => {
-          console.log('Selected:', cellId, rawVal, compVal);
-        }}
+        onChange={(grid) => console.log(grid)}
+        onSelectCell={(cellId, raw, computed) => console.log(cellId, computed)}
       />
     </SafeAreaView>
   );
 }
+```
 
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#ffffff' },
-});
+### Mobile File Picker & Export Sharing (Expo)
+
+```tsx
+import * as DocumentPicker from 'expo-document-picker';
+import { File, Paths } from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
+import { BahiSpreadsheet, ExportFilePayload, ImportFilePayload } from 'rn-bahi';
+
+const onPickImportFile = async (): Promise<ImportFilePayload | null> => {
+  const res = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true });
+  if (res.canceled || !res.assets?.[0]) return null;
+  const asset = res.assets[0];
+  return { name: asset.name, data: await new File(asset.uri).bytes(), mimeType: asset.mimeType };
+};
+
+const onExportFile = async (payload: ExportFilePayload): Promise<boolean> => {
+  if (!(await Sharing.isAvailableAsync())) return false;
+  const file = new File(Paths.cache, payload.filename);
+  file.create({ overwrite: true, intermediates: true });
+  await file.write(payload.content);
+  await Sharing.shareAsync(file.uri, { mimeType: payload.mimeType });
+  return true;
+};
+
+// <BahiSpreadsheet onPickImportFile={onPickImportFile} onExportFile={onExportFile} />
 ```
 
 ---
 
-## Running the Example (Expo & Web)
+## Import & Export
 
-An interactive demo app is included in [`example/`](example/):
+Supports `.xlsx`, `.xls`, `.ods`, `.csv`, `.tsv`, `.txt`, `.html`, `.xml`, `.json`, `.pdf`, and 2D AOA via `ref` or pure utilities:
 
-```bash
-# Run on Web in browser
-npm run example:web
+```tsx
+// Imperative Ref
+const xlsxBytes = sheetRef.current?.exportXLSX();
+const pdfBytes = sheetRef.current?.exportPDF({ title: 'Ledger Report' });
+const csv = sheetRef.current?.exportCSV({ includeFormulas: false });
 
-# Run on Mobile (iOS / Android) via Expo Go
-npm run example:start
+sheetRef.current?.importXLSX(xlsxBytes!);
+sheetRef.current?.importCSV('Item,Cost\nTea,20', { append: true });
 ```
+
+<details>
+<summary>All exported utilities &amp; parsers from <code>'rn-bahi'</code></summary>
+
+- **Excel & Workbooks**: `serializeWorkbookXLSX`, `parseWorkbookXLSX`, `serializeWorkbookExcelXML`, `parseWorkbookExcelXML`
+- **PDF & JSON**: `serializeWorkbookPDF`, `serializeWorkbookJSON`, `parseWorkbookJSON`
+- **Delimited & Web Tables**: `exportDelimitedCSV`, `exportDelimitedTSV`, `parseDelimitedText`, `parseWorkbookHTML`, `parseSpreadsheetInput`, `detectAndParseSpreadsheet`
+- **Data Transforms**: `sheetToAOA`, `aoaToCellGrid`, `cellGridToRecords`, `recordsToCellGrid`
+
+</details>
 
 ---
 
-## API Reference
+## Controls
+
+| Action | Mobile (iOS / Android) | Web / Desktop |
+| :--- | :--- | :--- |
+| **Edit cell** | Tap twice | Type directly, `F2`, or double-click |
+| **Select range** | Hold (`300ms`) & slide | Drag or `Shift + Arrow` |
+| **Cell / Header menu** | Tap header `▾` or long-press | Right-click or click header `▾` |
+| **Resize col / row** | Header `▾` → `Resize...` / `Auto-fit` | Drag header edge (`↕` / `↔`), double-click to auto-fit |
+| **Move col / row / cells** | Header/Cell `▾` → `Move ...` | Grab selected edge or header & drag |
+| **Navigate sheets** | Tap bottom tabs or `≡` | Arrow keys, `PgUp/PgDn`, `Home/End`, `Ctrl+B/I/Z/Y/C/X/V` |
+
+---
+
+## Formulas
+
+| Category | Supported Functions |
+| :--- | :--- |
+| **Aggregation** | `SUM`, `AVG` / `AVERAGE`, `COUNT`, `COUNTA`, `COUNTBLANK`, `MIN`, `MAX`, `MEDIAN`, `PRODUCT`, `SUMPRODUCT` |
+| **Logic** | `IF`, `IFS`, `IFERROR`, `SUMIF`, `COUNTIF`, `AVERAGEIF`, `AND`, `OR`, `NOT`, `XOR` |
+| **Math, Text & Date** | `ROUND`, `ROUNDUP`, `ROUNDDOWN`, `FLOOR`, `CEIL`, `ABS`, `MOD`, `POWER`, `SQRT`, `CONCAT`, `UPPER`, `LOWER`, `PROPER`, `LEN`, `TRIM`, `LEFT`, `RIGHT`, `MID`, `SUBSTITUTE`, `TODAY`, `NOW` |
+
+Supports cross-sheet formulas (`=Sheet2!B4`), `$A$1` anchors, and live formula previews.
+
+---
+
+## API
 
 ### `<BahiSpreadsheet />` Props
 
 | Prop | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `rows` | `number` | `50` | Initial number of rows in the matrix. |
-| `columns` | `number \| string[]` | `26` | Initial number of columns (`A..Z`, `AA..`) or custom headers. |
-| `initialData` | `CellGrid` | `{}` | Initial key-value cell dictionary for `Sheet1`. |
-| `initialSheets` | `SheetData[]` | `undefined` | Initial multi-sheet workbook state. |
-| `onChange` | `(data: CellGrid, activeSheet?: SheetData) => void` | `undefined` | Fired whenever cell values or formatting change. |
-| `onSheetsChange` | `(sheets: SheetData[], activeSheetId: string) => void` | `undefined` | Fired when workbook sheets change. |
-| `onSelectCell` | `(cellId, raw, comp) => void` | `undefined` | Fired when the user selects a cell. |
-| `onThemeChange` | `(theme: 'light' \| 'dark') => void` | `undefined` | Fired when toggling the Light/Dark theme button. |
-| `enableFormulas` | `boolean` | `true` | Enables formula evaluation (`=SUM(...)`, `=IF(...)`, etc.). |
-| `accentColor` | `string` | `'#4f46e5'` | Active cell selection border and header highlight color. |
-| `cellWidth` | `number` | `108` | Base width of data cells in pixels. |
-| `cellHeight` | `number` | `32` | Base height of rows in pixels. |
-| `headerWidth` | `number` | `52` | Width of the pinned row numbers index column. |
-| `showToolbar` | `boolean` | `true` | Toggles top formatting toolbar. |
-| `showFormulaBar` | `boolean` | `true` | Toggles top formula bar & Name Box. |
-| `showSheetTabs` | `boolean` | `true` | Toggles bottom sheet tabs & quick `+ Rows / + Col` dock. |
-| `showThemeToggle` | `boolean` | `true` | Toggles single-icon Dark/Light button on toolbar. |
-| `persistKey` | `string \| null` | `'rn-bahi-workbook-v1'` | Persistence key across reloads/tabs (`null` disables). |
-| `readOnly` | `boolean` | `false` | Disables all cell & format edits. |
-| `theme` | `'light' \| 'dark'` | `'light'` | Initial theme mode. |
-| `isDark` | `boolean` | `false` | Convenience boolean for initial dark mode. |
+| `rows` | `number` | `50` | Initial row count. |
+| `columns` | `number \| string[]` | `26` | Column count or custom headers. |
+| `initialData` | `CellGrid` | `{}` | Initial cell values (`{ A1: 'Item' }`). |
+| `initialSheets` | `SheetData[]` | `undefined` | Multi-sheet initial workbook state. |
+| `enableFormulas` | `boolean` | `true` | Enable recursive formula evaluation. |
+| `readOnly` | `boolean` | `false` | Disable edits, resizing, and imports. |
+| `theme` / `isDark` | `'light' \| 'dark'` / `boolean` | `undefined` | Two-way controlled theme props. |
+| `accentColor` | `string` | `'#4f46e5'` | Selection & highlight color. |
+| `cellWidth` / `cellHeight` | `number` | `108` / `32` | Base cell width and height in px. |
+| `headerWidth` | `number` | `52` | Row numbers column width in px. |
+| `showToolbar` | `boolean` | `true` | Show top formatting toolbar. |
+| `showFormulaBar` | `boolean` | `true` | Show formula bar & Name Box. |
+| `showSheetTabs` | `boolean` | `true` | Show bottom sheet bar & quick adders. |
+| `showThemeToggle` | `boolean` | `true` | Show Dark/Light icon toggle. |
+| `persistKey` | `string \| null` | `'rn-bahi-workbook-v1'` | Storage persistence key (`null` disables). |
+| `onChange` | `(data, activeSheet?) => void` | `undefined` | Called on value, size, or format change. |
+| `onSheetsChange` | `(sheets, activeId) => void` | `undefined` | Called when sheets update. |
+| `onSelectCell` | `(cellId, raw, comp) => void` | `undefined` | Called on selection change. |
+| `onThemeChange` | `(theme) => void` | `undefined` | Called on theme toggle. |
+| `onPickImportFile` | `() => Promise<ImportFilePayload \| null>` | `undefined` | Native mobile file picker handler. |
+| `onExportFile` | `(payload) => Promise<boolean \| void>` | `undefined` | Native mobile file share/save handler. |
+| `onImport` / `onExport` | `callback` | `undefined` | Import/export lifecycle notifications. |
 
-### Imperative `BahiSpreadsheetRef` Methods
+### `BahiSpreadsheetRef` Methods
 
-```ts
-// Read raw or evaluated values
-const raw = sheetRef.current?.getCellValue('C4');
-const computed = sheetRef.current?.getComputedValue('C4');
-
-// Write values & formatting
-sheetRef.current?.setCellValue('C2', '2499');
-sheetRef.current?.setCellFormat('C2', { bold: true, numberFormat: 'currency' });
-
-// Expand dimensions, navigate, undo/redo, or manage sheets
-sheetRef.current?.addRows(100);
-sheetRef.current?.addColumns(10);
-sheetRef.current?.selectCell('A1');
-sheetRef.current?.undo();
-sheetRef.current?.redo();
-sheetRef.current?.addSheet('Expenses');
-sheetRef.current?.setActiveSheet('Expenses');
-
-// Dump, overwrite, export CSV, or clear
-const allData = sheetRef.current?.getData();
-sheetRef.current?.setData({ A1: 'New Start' });
-const csv = sheetRef.current?.exportCSV();
-sheetRef.current?.clear();
-```
+- **Cells & History**: `getCellValue(id)`, `getComputedValue(id)`, `setCellValue(id, val)`, `getCellFormat(id)`, `setCellFormat(id, fmt)`, `getData()`, `setData(grid)`, `selectCell(id)`, `clear()`, `undo()`, `redo()`
+- **Dimensions & Sheets**: `addRows(count)`, `addColumns(count)`, `getSheets()`, `setActiveSheet(idOrName)`, `addSheet(name?)`
+- **Import / Export**: `exportXLSX()`, `exportPDF()`, `exportCSV()`, `exportTSV()`, `exportExcelXML()`, `exportJSON()`, `exportAOA()`, `exportWorkbook()`, `importXLSX()`, `importCSV()`, `importTSV()`, `importAOA()`, `importExcelXML()`, `importJSON()`, `importWorkbook()`
 
 ---
 
-## Roadmap
+## Docs & Example App
 
-- [x] **v1.0**: 2D-virtualized 1,000 × 1,000 grid, multi-sheet tabs with tab colors, visual border diagrams, Excel-style drag-to-move, mobile hold-and-slide selection, anchored keyboard-navigable dropdowns, Web global arrow navigation, Dark/Light theme, CSV export, and 30+ formulas.
-- [ ] **v2.0**: Column resize drag handles, XLSX import/export dialogs, frozen rows/columns.
+- [Technical Architecture Guide](docs/DOCUMENTATION.md) · [Architecture PDF](docs/rn-bahi-documentation.pdf) · [Benchmarks & Roadmap](docs/STRESS_TEST_AND_V2_ROADMAP.md)
+
+```bash
+npm run example:web     # Launch Web demo
+npm run example:start   # Launch Expo Mobile demo (iOS / Android)
+```
 
 ---
 

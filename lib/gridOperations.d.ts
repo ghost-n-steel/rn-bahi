@@ -29,25 +29,29 @@ export interface ColumnStats {
  */
 export declare function shiftFormulaReferences(formula: string, axis: 'row' | 'col', atIndex: number, // 1-based for row, 0-based for col
 delta: number): string;
-export declare function insertRowsInGrid(data: CellGrid, formats: CellFormatMap, totalRows: number, atRow1Based: number, count: number): {
+export declare function insertRowsInGrid(data: CellGrid, formats: CellFormatMap, totalRows: number, atRow1Based: number, count: number, rowHeights?: Record<number, number>): {
     data: CellGrid;
     formats: CellFormatMap;
     rowCount: number;
+    rowHeights?: Record<number, number>;
 };
-export declare function deleteRowsInGrid(data: CellGrid, formats: CellFormatMap, totalRows: number, startRow1Based: number, count: number): {
+export declare function deleteRowsInGrid(data: CellGrid, formats: CellFormatMap, totalRows: number, startRow1Based: number, count: number, rowHeights?: Record<number, number>): {
     data: CellGrid;
     formats: CellFormatMap;
     rowCount: number;
+    rowHeights?: Record<number, number>;
 };
-export declare function insertColsInGrid(data: CellGrid, formats: CellFormatMap, totalCols: number, atCol0Based: number, count: number): {
+export declare function insertColsInGrid(data: CellGrid, formats: CellFormatMap, totalCols: number, atCol0Based: number, count: number, colWidths?: Record<number, number>): {
     data: CellGrid;
     formats: CellFormatMap;
     colCount: number;
+    colWidths?: Record<number, number>;
 };
-export declare function deleteColsInGrid(data: CellGrid, formats: CellFormatMap, totalCols: number, startCol0Based: number, count: number): {
+export declare function deleteColsInGrid(data: CellGrid, formats: CellFormatMap, totalCols: number, startCol0Based: number, count: number, colWidths?: Record<number, number>): {
     data: CellGrid;
     formats: CellFormatMap;
     colCount: number;
+    colWidths?: Record<number, number>;
 };
 /**
  * Excel-style Move Cell / Range: moves values and formatting from `sourceBounds`
@@ -65,19 +69,21 @@ export declare function moveRangeInGrid(data: CellGrid, formats: CellFormatMap, 
  * Excel-style Move Row(s): moves contiguous block `[startRow .. startRow+count-1]`
  * so that its new starting row becomes `destStartRow` (1-based).
  */
-export declare function moveRowsInGrid(data: CellGrid, formats: CellFormatMap, totalRows: number, startRow1Based: number, count: number, destStartRow1Based: number): {
+export declare function moveRowsInGrid(data: CellGrid, formats: CellFormatMap, totalRows: number, startRow1Based: number, count: number, destStartRow1Based: number, rowHeights?: Record<number, number>): {
     data: CellGrid;
     formats: CellFormatMap;
     newStartRow: number;
+    rowHeights?: Record<number, number>;
 };
 /**
  * Excel-style Move Column(s): moves contiguous block `[startCol .. startCol+count-1]`
  * so that its new starting column becomes `destStartCol` (0-based).
  */
-export declare function moveColsInGrid(data: CellGrid, formats: CellFormatMap, totalCols: number, startCol0Based: number, count: number, destStartCol0Based: number): {
+export declare function moveColsInGrid(data: CellGrid, formats: CellFormatMap, totalCols: number, startCol0Based: number, count: number, destStartCol0Based: number, colWidths?: Record<number, number>): {
     data: CellGrid;
     formats: CellFormatMap;
     newStartCol: number;
+    colWidths?: Record<number, number>;
 };
 /**
  * Sorts populated rows of the sheet by a target column (A->Z or Z->A), keeping empty rows at bottom.
