@@ -188,6 +188,87 @@ function formatSelectionLabel(startId: string, endId?: string): string {
   return tl === br ? tl : `${tl}:${br}`;
 }
 
+function findCurrentRegionBounds(
+  data: CellGrid,
+  seed: RangeBounds,
+  maxCols: number,
+  maxRows: number
+): RangeBounds | null {
+  const populated: Array<{ c: number; r: number }> = [];
+  for (const [k, v] of Object.entries(data)) {
+    if (v === undefined || v === null || v === '') continue;
+    const parsed = parseCellId(k);
+    if (!parsed) continue;
+    if (parsed.colIndex < 0 || parsed.colIndex >= maxCols) continue;
+    if (parsed.row < 1 || parsed.row > maxRows) continue;
+    populated.push({ c: parsed.colIndex, r: parsed.row });
+  }
+  if (populated.length === 0) return null;
+
+  let minCol = seed.minCol;
+  let maxCol = seed.maxCol;
+  let minRow = seed.minRow;
+  let maxRow = seed.maxRow;
+  let hasTouch = false;
+
+  for (let i = 0; i < populated.length; i++) {
+    const pt = populated[i];
+    if (
+      pt.c >= minCol - 1 &&
+      pt.c <= maxCol + 1 &&
+      pt.r >= minRow - 1 &&
+      pt.r <= maxRow + 1
+    ) {
+      if (!hasTouch) {
+        hasTouch = true;
+        minCol = pt.c;
+        maxCol = pt.c;
+        minRow = pt.r;
+        maxRow = pt.r;
+      } else {
+        if (pt.c < minCol) minCol = pt.c;
+        if (pt.c > maxCol) maxCol = pt.c;
+        if (pt.r < minRow) minRow = pt.r;
+        if (pt.r > maxRow) maxRow = pt.r;
+      }
+    }
+  }
+  if (!hasTouch) return null;
+
+  let expanded = true;
+  while (expanded) {
+    expanded = false;
+    for (let i = 0; i < populated.length; i++) {
+      const pt = populated[i];
+      if (
+        pt.c >= minCol - 1 &&
+        pt.c <= maxCol + 1 &&
+        pt.r >= minRow - 1 &&
+        pt.r <= maxRow + 1
+      ) {
+        if (pt.c < minCol) {
+          minCol = pt.c;
+          expanded = true;
+        }
+        if (pt.c > maxCol) {
+          maxCol = pt.c;
+          expanded = true;
+        }
+        if (pt.r < minRow) {
+          minRow = pt.r;
+          expanded = true;
+        }
+        if (pt.r > maxRow) {
+          maxRow = pt.r;
+          expanded = true;
+        }
+      }
+    }
+  }
+
+  return { minCol, maxCol, minRow, maxRow };
+}
+
 interface PaletteTheme {
   bg: string;
   toolbarBg: string;
@@ -866,9 +947,10 @@ const GridCell = memo(
     const baseFontSize = cellFormat?.fontSize ?? 10;
     const scaledFontSize = Math.max(9, Math.round(baseFontSize * 1.3 * zoomScale));
 
+    const showRangeTint = isInRange && isMultiRange;
     const bgColor = cellFormat?.bgColor
       ? cellFormat.bgColor
-      : isInRange && !isSelected
+      : showRangeTint
         ? palette.selectedRangeBg
         : palette.cellBg;
 
@@ -1005,6 +1087,19 @@ const GridCell = memo(
         ]}
         {...webCellEvents}
       >
+        {showRangeTint && cellFormat?.bgColor && !isEditing ? (
+          <View
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              top: 0,
+              right: 0,
+              bottom: 0,
+              left: 0,
+              backgroundColor: palette.selectedRangeBg,
+            }}
+          />
+        ) : null}
         {isEditing ? (
           <TextInput
             autoFocus
@@ -4575,6 +4670,45 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           applyFormatToSelection((f) => ({ ...f, italic: !f.italic }));
           return;
         }
+        if (ctrl && key.toLowerCase() === 'a') {
+          e.preventDefault();
+          e.stopPropagation?.();
+          const lastColLetter = colIndexToLetter(Math.max(0, currentCols - 1));
+          const fullSheetEnd = `${lastColLetter}${currentRows}`;
+          const curBounds =
+            selectionBounds ||
+            (() => {
+              const p = parseCellId(selectedCell);
+              return p
+                ? { minCol: p.colIndex, maxCol: p.colIndex, minRow: p.row, maxRow: p.row }
+                : { minCol: 0, maxCol: 0, minRow: 1, maxRow: 1 };
+            })();
+
+          const region = findCurrentRegionBounds(data, curBounds, currentCols, currentRows);
+          const alreadyMatchesRegion =
+            region !== null &&
+            curBounds.minCol === region.minCol &&
+            curBounds.maxCol === region.maxCol &&
+            curBounds.minRow === region.minRow &&
+            curBounds.maxRow === region.maxRow;
+
+          if (region && !alreadyMatchesRegion) {
+            const startId = `${colIndexToLetter(region.minCol)}${region.minRow}`;
+            const endId = `${colIndexToLetter(region.maxCol)}${region.maxRow}`;
+            updateActiveSheet((s) => ({
+              ...s,
+              selectedCell: startId,
+              selectionEnd: startId === endId ? undefined : endId,
+            }));
+          } else {
+            updateActiveSheet((s) => ({
+              ...s,
+              selectedCell: 'A1',
+              selectionEnd: fullSheetEnd === 'A1' ? undefined : fullSheetEnd,
+            }));
+          }
+          return;
+        }
         if (ctrl && key.toLowerCase() === 'c') {
           e.preventDefault();
           handleCopyOrCutSelection(false);
@@ -4742,6 +4876,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         handlePasteSelection,
         clearFormattingOnSelection,
         handleToggleTheme,
+        selectionBounds,
         selectionEnd,
         selectedCell,
         currentRows,
