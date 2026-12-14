@@ -179,6 +179,9 @@ Supports cross-sheet formulas (`=Sheet2!B4`), `$A$1` anchors, and live formula p
 | `showFormulaBar` | `boolean` | `true` | Show formula bar & Name Box. |
 | `showSheetTabs` | `boolean` | `true` | Show bottom sheet bar & quick adders. |
 | `showThemeToggle` | `boolean` | `true` | Show Dark/Light icon toggle. |
+| `showToolbarToggle` | `boolean` | `true` | Show the Hide/Show toolbar toggle at the top-right of the toolbar. Hiding collapses the toolbar so the grid takes the full space; a floating **Toolbar** pill restores it. Shortcut: `Ctrl+Shift+H` (web). |
+| `initialToolbarHidden` | `boolean` | `false` | Start with the toolbar hidden (grid fills the space). |
+| `onToolbarHiddenChange` | `(hidden: boolean) => void` | `undefined` | Called when the toolbar is hidden or shown via the toggle. |
 | `persistKey` | `string \| null` | `'rn-bahi-workbook-v1'` | Storage persistence key (`null` disables). |
 | `onChange` | `(data, activeSheet?) => void` | `undefined` | Called on value, size, or format change. |
 | `onSheetsChange` | `(sheets, activeId) => void` | `undefined` | Called when sheets update. |

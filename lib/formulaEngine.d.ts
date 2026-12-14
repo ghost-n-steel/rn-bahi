@@ -38,9 +38,11 @@ export interface FormulaEvalOptions {
     cache?: Map<string, ScalarValue>;
     currentSheetName?: string;
     currentCellId?: string;
+    /** Workbook defined names (named ranges), e.g. { SALES: "Sheet1!$A$1:$A$10" } */
+    namedRanges?: Record<string, string>;
 }
 export declare function resolveTokens(tokenStr: string, grid: CellGrid): number[];
 export declare function evaluateFormula(val: string, grid: CellGrid, depthOrOptions?: number | FormulaEvalOptions): string;
-export declare function computeSheetValues(grid: CellGrid, sheetsByName?: Record<string, CellGrid>, currentSheetName?: string): Record<string, string>;
+export declare function computeSheetValues(grid: CellGrid, sheetsByName?: Record<string, CellGrid>, currentSheetName?: string, namedRanges?: Record<string, string>): Record<string, string>;
 export declare function formatDisplayValue(value: string, format?: CellFormat): string;
 export {};

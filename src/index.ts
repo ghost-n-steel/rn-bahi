@@ -1,4 +1,15 @@
 export { BahiSpreadsheet } from './BahiSpreadsheet';
+export * as BahiIcons from './icons';
+export type { BahiIconProps, BahiMenuIconName } from './icons';
+export {
+  FORMULA_CATALOG,
+  FORMULA_CATEGORIES,
+  FORMULA_CATEGORY_BY_NAME,
+  FORMULA_CATEGORY_GROUPS,
+  FORMULA_ERROR_CODES,
+  getFormulaCategory,
+} from './constants';
+export type { FormulaCatalogItem } from './constants';
 export {
   colIndexToLetter,
   colLetterToIndex,

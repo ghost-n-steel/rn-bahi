@@ -14,6 +14,8 @@ export interface PersistedWorkbook {
   rev?: number;
   updatedAt?: number;
   senderId?: string;
+  /** Workbook-level defined names (named ranges). */
+  namedRanges?: Record<string, string>;
 }
 
 export interface WorkbookSyncEvent {
@@ -72,6 +74,27 @@ function deepCloneSheet(sheet: SheetData): SheetData {
     formats: clonedFormats,
     colWidths: sheet.colWidths ? { ...sheet.colWidths } : undefined,
     rowHeights: sheet.rowHeights ? { ...sheet.rowHeights } : undefined,
+    mergedCells: sheet.mergedCells ? sheet.mergedCells.map((m) => ({ ...m })) : undefined,
+    conditionalFormats: sheet.conditionalFormats
+      ? sheet.conditionalFormats.map((r) => ({ ...r }))
+      : undefined,
+    dataValidations: sheet.dataValidations
+      ? Object.fromEntries(
+          Object.entries(sheet.dataValidations).map(([k, v]) => [
+            k,
+            { ...v, options: v.options ? [...v.options] : undefined },
+          ]),
+        )
+      : undefined,
+    filterState: sheet.filterState ? { ...sheet.filterState } : sheet.filterState,
+    sheetProtection: sheet.sheetProtection
+      ? {
+          ...sheet.sheetProtection,
+          allowedRanges: sheet.sheetProtection.allowedRanges
+            ? [...sheet.sheetProtection.allowedRanges]
+            : undefined,
+        }
+      : undefined,
   };
 }
 
@@ -79,6 +102,7 @@ export function cloneWorkbook(state: PersistedWorkbook): PersistedWorkbook {
   return {
     ...state,
     sheets: Array.isArray(state.sheets) ? state.sheets.map(deepCloneSheet) : [],
+    namedRanges: state.namedRanges ? { ...state.namedRanges } : undefined,
   };
 }
 
@@ -272,6 +296,7 @@ function mergeWorkbooks(
     ...local,
     sheets: finalSheets,
     activeSheetId: validActive,
+    namedRanges: local.namedRanges ?? remote.namedRanges,
   };
 }
 function getChannel(): BroadcastChannel | null {

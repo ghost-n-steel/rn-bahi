@@ -7,6 +7,8 @@ export interface PersistedWorkbook {
     rev?: number;
     updatedAt?: number;
     senderId?: string;
+    /** Workbook-level defined names (named ranges). */
+    namedRanges?: Record<string, string>;
 }
 export interface WorkbookSyncEvent {
     type: 'workbook' | 'presence' | 'clear';
