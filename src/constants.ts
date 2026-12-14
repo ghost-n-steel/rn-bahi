@@ -133,3 +133,48 @@ export const FORMULA_CATALOG: FormulaCatalogItem[] = [
   { name: 'ISERR', signature: 'ISERR(value)', description: 'Checks whether a value is an error other than #N/A' },
   { name: 'ISNA', signature: 'ISNA(value)', description: 'Checks whether a value is the error #N/A' },
 ];
+
+/**
+ * Formula groups shown as filter chips in the Formulas panel.
+ * Every name in FORMULA_CATALOG should appear in exactly one group;
+ * unknown names fall back to 'More'.
+ */
+export const FORMULA_CATEGORY_GROUPS: Record<string, readonly string[]> = {
+  'Math & Trig': [
+    'SUM', 'PRODUCT', 'SUMPRODUCT', 'ABS', 'SIGN', 'MOD', 'POWER', 'SQRT', 'EXP', 'LN', 'LOG', 'LOG10',
+    'PI', 'ROUND', 'ROUNDUP', 'ROUNDDOWN', 'TRUNC', 'INT', 'FLOOR', 'CEILING', 'RAND', 'RANDBETWEEN',
+  ],
+  Statistical: [
+    'AVERAGE', 'COUNT', 'COUNTA', 'COUNTBLANK', 'MAX', 'MIN', 'MEDIAN', 'STDEV', 'VAR',
+  ],
+  Conditional: [
+    'SUMIF', 'SUMIFS', 'COUNTIF', 'COUNTIFS', 'AVERAGEIF', 'AVERAGEIFS', 'MINIFS', 'MAXIFS',
+  ],
+  Logical: [
+    'IF', 'IFS', 'IFERROR', 'IFNA', 'SWITCH', 'CHOOSE', 'AND', 'OR', 'NOT', 'XOR',
+  ],
+  'Lookup & Reference': ['VLOOKUP', 'HLOOKUP', 'XLOOKUP', 'INDEX', 'MATCH'],
+  Text: [
+    'CONCAT', 'CONCATENATE', 'TEXTJOIN', 'TEXT', 'VALUE', 'LEFT', 'RIGHT', 'MID', 'LEN', 'TRIM',
+    'UPPER', 'LOWER', 'PROPER', 'SUBSTITUTE', 'REPLACE', 'FIND', 'SEARCH', 'EXACT', 'REPT',
+  ],
+  'Date & Time': ['TODAY', 'NOW', 'DATE', 'YEAR', 'MONTH', 'DAY'],
+  Financial: ['PMT', 'NPV'],
+  Information: [
+    'ISBLANK', 'ISNUMBER', 'ISTEXT', 'ISLOGICAL', 'ISERROR', 'ISERR', 'ISNA',
+  ],
+};
+
+export const FORMULA_CATEGORIES: string[] = Object.keys(FORMULA_CATEGORY_GROUPS);
+
+export const FORMULA_CATEGORY_BY_NAME: Record<string, string> = (() => {
+  const map: Record<string, string> = {};
+  for (const [category, names] of Object.entries(FORMULA_CATEGORY_GROUPS)) {
+    for (const name of names) map[name.toUpperCase()] = category;
+  }
+  return map;
+})();
+
+export function getFormulaCategory(name: string): string {
+  return FORMULA_CATEGORY_BY_NAME[name.toUpperCase()] ?? 'More';
+}

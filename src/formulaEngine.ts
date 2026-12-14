@@ -1013,6 +1013,8 @@ export interface FormulaEvalOptions {
   cache?: Map<string, ScalarValue>;
   currentSheetName?: string;
   currentCellId?: string;
+  /** Workbook defined names (named ranges), e.g. { SALES: "Sheet1!$A$1:$A$10" } */
+  namedRanges?: Record<string, string>;
 }
 
 // Lazy argument node allows short-circuiting IF / IFS / IFERROR / IFNA / CHOOSE / SWITCH
@@ -1742,6 +1744,27 @@ class Parser {
 
       if (parseCellId(tok.value)) {
         return this.resolveCellScalar(tok.value);
+      }
+
+      // Defined name (named range), e.g. =SUM(Sales)
+      const namedRef =
+        this.options.namedRanges?.[upper] ?? this.options.namedRanges?.[tok.value];
+      if (namedRef !== undefined && namedRef !== null && String(namedRef).trim() !== '') {
+        const ref = String(namedRef).trim();
+        if (ref.includes(':')) {
+          return this.resolveRange(ref);
+        }
+        if (parseCellId(ref)) {
+          return this.resolveCellScalar(ref);
+        }
+        if (ref.startsWith('=')) {
+          return evaluateScalarInternal(ref, this.grid, this.options);
+        }
+        const namedNum = parseSpreadsheetNumber(ref);
+        if (namedNum !== null) return namedNum;
+        const unquoted =
+          ref.length >= 2 && ref.startsWith('"') && ref.endsWith('"') ? ref.slice(1, -1) : ref;
+        return unquoted;
       }
 
       // Sheet ref containing a colon or non-existent sheet
@@ -2993,7 +3016,8 @@ export function evaluateFormula(
 export function computeSheetValues(
   grid: CellGrid,
   sheetsByName?: Record<string, CellGrid>,
-  currentSheetName?: string
+  currentSheetName?: string,
+  namedRanges?: Record<string, string>
 ): Record<string, string> {
   const cache = new Map<string, ScalarValue>();
   const result: Record<string, string> = {};
@@ -3014,6 +3038,7 @@ export function computeSheetValues(
           cache,
           currentSheetName: sheetKey,
           currentCellId: cellId,
+          namedRanges,
         });
         cache.set(cacheKey, evaluated);
         result[cellId] = formatScalarToText(evaluated);
@@ -3024,6 +3049,69 @@ export function computeSheetValues(
   }
 
   return result;
+}
+
+const DISPLAY_MONTHS = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+
+function parseDisplayDate(
+  trimmed: string,
+): { year: number; month: number; day: number; hours: number; minutes: number; seconds: number } | null {
+  const iso = trimmed.match(
+    /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/,
+  );
+  if (iso) {
+    const year = Number(iso[1]);
+    const month = Number(iso[2]);
+    const day = Number(iso[3]);
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    return {
+      year,
+      month,
+      day,
+      hours: iso[4] ? Number(iso[4]) : 0,
+      minutes: iso[5] ? Number(iso[5]) : 0,
+      seconds: iso[6] ? Number(iso[6]) : 0,
+    };
+  }
+  const slash = trimmed.match(
+    /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[ ](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/,
+  );
+  if (slash) {
+    const month = Number(slash[1]);
+    const day = Number(slash[2]);
+    const year = Number(slash[3]);
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    return {
+      year,
+      month,
+      day,
+      hours: slash[4] ? Number(slash[4]) : 0,
+      minutes: slash[5] ? Number(slash[5]) : 0,
+      seconds: slash[6] ? Number(slash[6]) : 0,
+    };
+  }
+  const serial = parseSpreadsheetNumber(trimmed);
+  if (serial !== null && Number.isFinite(serial) && serial > 0 && serial < 2958466) {
+    const whole = Math.trunc(serial);
+    const frac = serial - whole;
+    const d = new Date(Date.UTC(1899, 11, 30) + whole * 86400000);
+    const totalSeconds = Math.round(frac * 86400);
+    return {
+      year: d.getUTCFullYear(),
+      month: d.getUTCMonth() + 1,
+      day: d.getUTCDate(),
+      hours: Math.floor(totalSeconds / 3600) % 24,
+      minutes: Math.floor((totalSeconds % 3600) / 60),
+      seconds: totalSeconds % 60,
+    };
+  }
+  return null;
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
 }
 
 export function formatDisplayValue(value: string, format?: CellFormat): string {
@@ -3038,8 +3126,39 @@ export function formatDisplayValue(value: string, format?: CellFormat): string {
   const trimmed = value.trim();
   if (!trimmed) return value;
 
+  // Date / time formats accept ISO text, M/D/YYYY text, or Excel serial numbers.
+  if (
+    format.numberFormat === 'date' ||
+    format.numberFormat === 'datetime' ||
+    format.numberFormat === 'time'
+  ) {
+    const parsed = parseDisplayDate(trimmed);
+    if (!parsed) return value;
+    const datePart = `${pad2(parsed.day)} ${DISPLAY_MONTHS[parsed.month - 1]} ${parsed.year}`;
+    const timePart = `${pad2(parsed.hours)}:${pad2(parsed.minutes)}`;
+    if (format.numberFormat === 'date') return datePart;
+    if (format.numberFormat === 'time') return timePart;
+    return `${datePart} ${timePart}`;
+  }
+
   const num = parseSpreadsheetNumber(trimmed);
   if (num === null || !Number.isFinite(num)) return value;
+
+  if (format.numberFormat === 'scientific') {
+    const expDecimals = hasDecimals ? Math.max(0, Math.min(10, format.decimals as number)) : 2;
+    return num.toExponential(expDecimals);
+  }
+
+  if (format.numberFormat === 'accounting') {
+    const accDecimals =
+      typeof format.decimals === 'number' ? Math.max(0, Math.min(10, format.decimals)) : 2;
+    const accFixed = Math.abs(num).toFixed(accDecimals);
+    const [accInt, accDec] = accFixed.split('.');
+    const accCommas = accInt.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    const accBody = accDec !== undefined ? `${accCommas}.${accDec}` : accCommas;
+    if (num === 0) return `$${accBody}`;
+    return num < 0 ? `($${accBody})` : `$${accBody}`;
+  }
 
   const decimals =
     typeof format.decimals === 'number'

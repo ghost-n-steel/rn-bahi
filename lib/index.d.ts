@@ -1,4 +1,8 @@
 export { BahiSpreadsheet } from './BahiSpreadsheet';
+export * as BahiIcons from './icons';
+export type { BahiIconProps, BahiMenuIconName } from './icons';
+export { FORMULA_CATALOG, FORMULA_CATEGORIES, FORMULA_CATEGORY_BY_NAME, FORMULA_CATEGORY_GROUPS, FORMULA_ERROR_CODES, getFormulaCategory, } from './constants';
+export type { FormulaCatalogItem } from './constants';
 export { colIndexToLetter, colLetterToIndex, computeSheetValues, evaluateFormula, extractFormulaReferences, formatDisplayValue, formatSheetPrefix, MAX_EXCEL_COLS, MAX_EXCEL_ROWS, normalizeErrorCode, parseCellId, parseCellRange, parseSpreadsheetNumber, resolveTokens, } from './formulaEngine';
 export { buildClipboardPayload, computeAutofillGrid, computeColumnStats, deleteColsInGrid, deleteRowsInGrid, insertColsInGrid, insertRowsInGrid, moveColsInGrid, moveRangeInGrid, moveRowsInGrid, parseTSVToGrid, payloadToTSV, remapFormulaCoordinates, renameSheetInFormula, shiftFormulaByOffset, shiftFormulaReferences, shiftFormulaReferencesInWorkbook, sortSheetByColumn, } from './gridOperations';
 export type { ClipboardPayload, ColumnStats, RangeBounds, ShiftFormulaOptions } from './gridOperations';

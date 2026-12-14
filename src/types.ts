@@ -3,7 +3,16 @@ import type { StyleProp, ViewStyle } from 'react-native';
 export type CellGrid = Record<string, string>;
 export type ThemeMode = 'light' | 'dark';
 export type TextAlign = 'left' | 'center' | 'right';
-export type NumberFormatType = 'general' | 'currency' | 'percent' | 'number';
+export type NumberFormatType =
+  | 'general'
+  | 'currency'
+  | 'percent'
+  | 'number'
+  | 'date'
+  | 'datetime'
+  | 'time'
+  | 'accounting'
+  | 'scientific';
 export type CellBorderType =
   | 'none'
   | 'all'
@@ -123,10 +132,18 @@ export interface CellFormat {
   bold?: boolean;
   italic?: boolean;
   strikethrough?: boolean;
+  underline?: boolean;
   textColor?: string;
   bgColor?: string;
   align?: TextAlign;
   fontSize?: number;
+  fontFamily?: string;
+  wrapText?: boolean;
+  hyperlink?: string;
+  comment?: string;
+  /** Range reference (e.g. 'A1:E1') rendered as an in-cell sparkline. */
+  sparkline?: string;
+  sparklineType?: 'column' | 'line';
   numberFormat?: NumberFormatType;
   decimals?: number;
   border?: CellBorderType;
@@ -135,6 +152,54 @@ export interface CellFormat {
   borderBottom?: boolean;
   borderLeft?: boolean;
   borderRight?: boolean;
+}
+
+/** A merged cell range. `start` is the anchor (top-left) cell, `end` the bottom-right cell. */
+export interface MergedRange {
+  start: string;
+  end: string;
+}
+
+export type ConditionalOperator =
+  | 'gt'
+  | 'lt'
+  | 'gte'
+  | 'lte'
+  | 'eq'
+  | 'between'
+  | 'contains'
+  | 'duplicate';
+
+export interface ConditionalFormatRule {
+  id: string;
+  /** Range label the rule applies to, e.g. 'B2:B50' (same sheet). */
+  range: string;
+  operator: ConditionalOperator;
+  value?: number | string;
+  value2?: number | string;
+  bgColor?: string;
+  textColor?: string;
+  bold?: boolean;
+}
+
+export interface CellValidation {
+  type: 'list' | 'number' | 'date' | 'checkbox' | 'textLength';
+  /** For type 'list': comma-separated or explicit options. */
+  options?: string[];
+  min?: number;
+  max?: number;
+  message?: string;
+}
+
+export interface SheetProtection {
+  locked: boolean;
+  /** Range labels (e.g. 'B2:B10') that stay editable while locked. */
+  allowedRanges?: string[];
+}
+
+export interface SheetFilterState {
+  colIndex: number;
+  text: string;
 }
 
 export type CellFormatMap = Record<string, CellFormat>;
@@ -153,6 +218,18 @@ export interface SheetData {
   tabColor?: string;
   selectedCell?: string;
   selectionEnd?: string;
+  /** Merged cell ranges on this sheet. */
+  mergedCells?: MergedRange[];
+  /** Conditional formatting rules on this sheet. */
+  conditionalFormats?: ConditionalFormatRule[];
+  /** Per-cell data validation rules keyed by cell id. */
+  dataValidations?: Record<string, CellValidation>;
+  /** Number of pinned rows at the top (freeze panes). 0 = none. */
+  freezeRows?: number;
+  /** Active auto-filter: show only rows whose column contains this text. */
+  filterState?: SheetFilterState | null;
+  /** Sheet protection / cell locking. */
+  sheetProtection?: SheetProtection;
 }
 
 export type SheetConfig = SheetData;
@@ -163,6 +240,8 @@ export interface WorkbookExportData {
   exportedAt: string;
   activeSheetId: string;
   sheets: SheetData[];
+  /** Workbook-level defined names (named ranges), e.g. { Sales: "Sheet1!$A$1:$A$10" }. */
+  namedRanges?: Record<string, string>;
 }
 
 /**
@@ -282,6 +361,8 @@ export interface BahiSpreadsheetProps {
   initialData?: CellGrid;
   /** Initial multi-sheet workbook state */
   initialSheets?: SheetData[];
+  /** Initial workbook defined names (named ranges), e.g. { Sales: "Sheet1!$A$1:$A$10" } */
+  initialDefinedNames?: Record<string, string>;
   /** Callback fired whenever any cell value changes on the active sheet */
   onChange?: (data: CellGrid, activeSheet?: SheetData) => void;
   /** Callback fired whenever any sheet in the workbook changes */
@@ -316,6 +397,12 @@ export interface BahiSpreadsheetProps {
   showSheetTabs?: boolean;
   /** Show built-in single-icon Light/Dark theme toggle in toolbar (default: true) */
   showThemeToggle?: boolean;
+  /** Show the Hide/Show toolbar toggle button (default: true). No effect when `showToolbar` is false. */
+  showToolbarToggle?: boolean;
+  /** Start with the formatting toolbar hidden so the grid takes the full space (default: false) */
+  initialToolbarHidden?: boolean;
+  /** Called whenever the toolbar is hidden or shown via the toggle (or Ctrl+Shift+H on web) */
+  onToolbarHiddenChange?: (hidden: boolean) => void;
   /**
    * Storage key to persist workbook across tab switches / remounts.
    * Set to null to disable persistence. (default: 'rn-bahi-workbook-v1')
@@ -380,6 +467,12 @@ export interface BahiSpreadsheetRef {
   addSheet: (name?: string) => void;
   /** Apply one or more remote collaborative workbook operations */
   applyRemoteOperations: (operations: WorkbookOperation | WorkbookOperation[]) => void;
+  /** Get workbook defined names (named ranges) used in formulas, e.g. =SUM(Sales) */
+  getDefinedNames: () => Record<string, string>;
+  /** Set a workbook defined name pointing at a cell/range reference (optionally sheet-qualified) */
+  setDefinedName: (name: string, ref: string) => void;
+  /** Remove a workbook defined name */
+  removeDefinedName: (name: string) => void;
   /** Get current local user cursor/editing presence snapshot */
   getPresence: () => CollaboratorPresence | null;
   /** Export workbook as binary Excel file bytes (.xlsx/.xls/.ods via SheetJS) */
