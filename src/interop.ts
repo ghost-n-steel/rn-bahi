@@ -1,5 +1,11 @@
 import * as XLSX from '@e965/xlsx';
-import { colIndexToLetter, parseCellId } from './formulaEngine';
+import {
+  MAX_EXCEL_COLS,
+  MAX_EXCEL_ROWS,
+  colIndexToLetter,
+  formatDisplayValue,
+  parseCellId,
+} from './formulaEngine';
 import {
   CellFormat,
   CellFormatMap,
@@ -22,6 +28,8 @@ export interface ParsedSheetResult {
     formats: CellFormatMap;
     rowCount: number;
     colCount: number;
+    colWidths?: Record<number, number>;
+    rowHeights?: Record<number, number>;
     tabColor?: string;
   }>;
   activeSheetName?: string;
@@ -30,7 +38,10 @@ export interface ParsedSheetResult {
 
 // --- 1. Extent Measurement & UTF-8 / Conversion Helpers ---
 
-export function getPopulatedBounds(data: CellGrid): { maxRow: number; maxCol: number } {
+export function getPopulatedBounds(
+  data: CellGrid,
+  formats?: CellFormatMap
+): { maxRow: number; maxCol: number } {
   let maxRow = 1;
   let maxCol = 1;
   for (const [key, val] of Object.entries(data)) {
@@ -39,6 +50,15 @@ export function getPopulatedBounds(data: CellGrid): { maxRow: number; maxCol: nu
     if (!parsed) continue;
     if (parsed.row > maxRow) maxRow = parsed.row;
     if (parsed.colIndex + 1 > maxCol) maxCol = parsed.colIndex + 1;
+  }
+  if (formats) {
+    for (const [key, fmt] of Object.entries(formats)) {
+      if (!fmt || Object.keys(fmt).length === 0) continue;
+      const parsed = parseCellId(key);
+      if (!parsed) continue;
+      if (parsed.row > maxRow) maxRow = parsed.row;
+      if (parsed.colIndex + 1 > maxCol) maxCol = parsed.colIndex + 1;
+    }
   }
   return { maxRow, maxCol };
 }
@@ -78,15 +98,50 @@ function toUint8Array(input: ArrayBuffer | Uint8Array): Uint8Array {
 
 function isBinarySpreadsheetBytes(bytes: Uint8Array): boolean {
   if (bytes.length < 4) return false;
-  // ZIP archive (.xlsx, .xlsm, .xlsb, .ods) starts with PK\x03\x04
   if (bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04) {
     return true;
   }
-  // Legacy OLE2 Compound Document (.xls) starts with D0 CF 11 E0
   if (bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0) {
     return true;
   }
   return false;
+}
+
+function shiftDecimalLeftBy2(rawNum: string): string {
+  const s = rawNum.replace(/,/g, '').trim();
+  const sign = s.startsWith('-') ? '-' : '';
+  const unsigned = s.replace(/^[+-]/, '');
+  if (!/^(?:d+(?:.d*)?|.d+)$/.test(unsigned)) {
+    const n = Number(s);
+    if (!Number.isFinite(n)) return '0';
+    return String(parseFloat((n / 100).toPrecision(12)));
+  }
+  const parts = unsigned.split('.');
+  const intPart = parts[0] || '0';
+  const fracPart = parts[1] || '';
+  const combined = intPart.padStart(3, '0') + fracPart;
+  const pointPos = Math.max(intPart.length, 3) - 2;
+  let newInt = combined.slice(0, pointPos).replace(/^0+/, '') || '0';
+  let newFrac = combined.slice(pointPos).replace(/0+$/, '');
+  const res = newFrac ? `${newInt}.${newFrac}` : newInt;
+  return res === '0' ? '0' : `${sign}${res}`;
+}
+
+function isStrictFiniteNumberLiteral(raw: string): number | null {
+  const s = raw.trim();
+  if (!s) return null;
+  // Reject leading-zero integer codes ('00123'), hex literals ('0x10'), or >15 sig digits
+  if (
+    !/^(?:[+-]?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|[+-]?\.\d+(?:[eE][+-]?\d+)?)$/.test(
+      s
+    )
+  ) {
+    return null;
+  }
+  const mantissaDigits = s.split(/[eE]/)[0].replace(/[^0-9]/g, '').replace(/^0+/, '');
+  if (mantissaDigits.length > 15) return null;
+  const num = Number(s);
+  return Number.isFinite(num) ? num : null;
 }
 
 /**
@@ -106,13 +161,13 @@ function convertTextCell(
     return { value: trimmed };
   }
 
-  // Percent like "42.5%" or "-10%"
+  // Percent like "42.5%" or "-10%" (exact decimal shift avoids 1.1/100 float noise)
   if (/^[+-]?\d[\d,]*(\.\d+)?%$/.test(trimmed)) {
     const cleaned = trimmed.slice(0, -1).replace(/,/g, '');
     const num = Number(cleaned);
     if (!isNaN(num) && isFinite(num)) {
       return {
-        value: String(num / 100),
+        value: shiftDecimalLeftBy2(cleaned),
         format: { numberFormat: 'percent' },
       };
     }
@@ -132,7 +187,7 @@ function convertTextCell(
     }
   }
 
-  // Thousand-separated numbers like "1,234.56" (avoid matching malformed strings)
+  // Thousand-separated numbers like "1,234.56"
   if (/^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(trimmed)) {
     const cleaned = trimmed.replace(/,/g, '');
     const num = Number(cleaned);
@@ -144,11 +199,9 @@ function convertTextCell(
     }
   }
 
-  // Plain numbers (avoid stripping leading zeros on IDs like "00123")
-  if (/^[+-]?(\d+|\d*\.\d+)$/.test(trimmed)) {
-    if (!(trimmed.length > 1 && trimmed.startsWith('0') && !trimmed.startsWith('0.'))) {
-      return { value: trimmed };
-    }
+  // Plain numbers (preserve leading zeros on IDs like "00123" and >15-digit IDs)
+  if (isStrictFiniteNumberLiteral(trimmed) !== null) {
+    return { value: trimmed };
   }
 
   return { value: raw };
@@ -156,10 +209,6 @@ function convertTextCell(
 
 // --- 2. Array-of-Arrays (AOA) & Record[] Interop (SheetJS / Standard Sheets Compatible) ---
 
-/**
- * Converts a Bahi CellGrid into a 2D array (`string[][]`), directly compatible
- * with `XLSX.utils.aoa_to_sheet(...)`, CSV writers, and Google Sheets API `values`.
- */
 export function sheetToAOA(
   data: CellGrid,
   computedValues: Record<string, string> = {},
@@ -189,9 +238,6 @@ export function sheetToAOA(
   return matrix;
 }
 
-/**
- * Converts a 2D array into a sparse `CellGrid` (+ detected formats when `convertText` is enabled).
- */
 export function aoaToCellGrid(
   rows: (string | number | boolean | null | undefined)[][],
   options: { startRow?: number; startCol?: number; convertText?: boolean } = {}
@@ -240,10 +286,6 @@ export function aoaToCellGrid(
   };
 }
 
-/**
- * Converts a grid to an array of keyed objects using Row 1 as column headers,
- * matching standard `XLSX.utils.sheet_to_json(ws)` output.
- */
 export function cellGridToRecords(
   data: CellGrid,
   computedValues: Record<string, string> = {},
@@ -267,9 +309,6 @@ export function cellGridToRecords(
   return out;
 }
 
-/**
- * Converts an array of keyed objects into a sparse `CellGrid` with a header row.
- */
 export function recordsToCellGrid(
   records: Record<string, unknown>[],
   headers?: string[]
@@ -298,7 +337,7 @@ export function recordsToCellGrid(
   return aoaToCellGrid(aoa);
 }
 
-// --- 3. Custom Built-In RFC 4180 CSV / TSV / TXT Engine (Zero external dependency) ---
+// --- 3. Custom Built-In RFC 4180 CSV / TSV / TXT Engine ---
 
 function escapeDelimitedField(field: string, delimiter: string): string {
   if (
@@ -361,10 +400,6 @@ export function exportTSV(
   });
 }
 
-/**
- * Quote-aware delimiter detector across the first 15 non-empty lines.
- * Supports `,`, `\t`, `;`, and `|`.
- */
 export function detectDelimiter(text: string): string {
   const stripped = text.replace(/^\uFEFF/, '');
   if (!stripped.trim()) return ',';
@@ -421,7 +456,6 @@ export function detectDelimiter(text: string): string {
     }
     if (totalHits === 0) continue;
 
-    // Reward high consistency across rows + multiple columns
     const nonZero = counts.filter((n) => n > 0).length;
     const firstCount = counts[0];
     const matching = counts.filter((n) => n === firstCount).length;
@@ -442,10 +476,6 @@ export function detectDelimiter(text: string): string {
   return bestDelim;
 }
 
-/**
- * Custom fast RFC-4180 parser with BOM stripping, quoted multiline values,
- * `""` unescaping, and single- or multi-character custom delimiter support.
- */
 export function parseDelimitedText(text: string, delimiter?: string): string[][] {
   const clean = text.replace(/^\uFEFF/, '');
   if (!clean.trim()) return [];
@@ -501,9 +531,7 @@ export function parseDelimitedText(text: string, delimiter?: string): string[][]
       row.push(fieldBuf + clean.slice(fieldStart, i));
       fieldBuf = '';
       atFieldStart = true;
-      if (row.some((v) => v !== '')) {
-        rows.push(row);
-      }
+      rows.push(row);
       row = [];
       if (ch === '\r' && clean[i + 1] === '\n') {
         i++;
@@ -515,13 +543,14 @@ export function parseDelimitedText(text: string, delimiter?: string): string[][]
     atFieldStart = false;
   }
 
-  // Flush final field & row
   const lastVal = fieldBuf + clean.slice(fieldStart);
   if (lastVal !== '' || row.length > 0) {
     row.push(lastVal);
-    if (row.some((v) => v !== '')) {
-      rows.push(row);
-    }
+    rows.push(row);
+  }
+
+  while (rows.length > 0 && rows[rows.length - 1].every((v) => v === '')) {
+    rows.pop();
   }
 
   return rows;
@@ -553,22 +582,47 @@ export function tsvToCellGrid(
 
 // --- 4. Self-Written HTML <table> Parser (.html / .htm) ---
 
+const HTML_ENTITY_MAP: Record<string, string> = {
+  nbsp: ' ',
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+};
+
 function decodeHtmlEntities(str: string): string {
-  return str
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&#(\d+);/g, (_, dec) => {
-      const cp = parseInt(dec, 10);
-      return !isNaN(cp) ? String.fromCodePoint(cp) : '';
-    })
-    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
-      const cp = parseInt(hex, 16);
-      return !isNaN(cp) ? String.fromCodePoint(cp) : '';
-    });
+  return str.replace(
+    /&(nbsp|amp|lt|gt|quot|apos|#39|#\d+|#x[0-9a-f]+);/gi,
+    (_full, ent: string) => {
+      const lower = ent.toLowerCase();
+      if (lower === '#39') return "'";
+      if (HTML_ENTITY_MAP[lower] !== undefined) return HTML_ENTITY_MAP[lower];
+      if (lower.startsWith('#x')) {
+        const cp = parseInt(lower.slice(2), 16);
+        if (Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff)) {
+          try {
+            return String.fromCodePoint(cp);
+          } catch (_) {
+            return '';
+          }
+        }
+        return '';
+      }
+      if (lower.startsWith('#')) {
+        const cp = parseInt(lower.slice(1), 10);
+        if (Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff)) {
+          try {
+            return String.fromCodePoint(cp);
+          } catch (_) {
+            return '';
+          }
+        }
+        return '';
+      }
+      return _full;
+    }
+  );
 }
 
 function stripHtmlTags(raw: string): string {
@@ -675,7 +729,6 @@ export function parseWorkbookHTML(htmlText: string): ParsedSheetResult {
     };
   }
 
-  // Graceful fallback if HTML has plain text without <table>
   const fallbackText = stripHtmlTags(cleanHtml.replace(/<\/(p|div|li|h[1-6])>/gi, '\n'));
   const lines = cleanHtml
     .replace(/<\/(p|div|li|tr|h[1-6]|pre)>/gi, '\n')
@@ -705,21 +758,45 @@ export function parseWorkbookHTML(htmlText: string): ParsedSheetResult {
 // --- 5. Real Excel Binary (.xlsx / .xls / .ods) via SheetJS (@e965/xlsx) ---
 
 function sanitizeExcelSheetName(name: string, used: Set<string>, fallbackIndex: number): string {
-  const base = (name.replace(/[\\/?*[\]:]/g, '_').trim() || `Sheet${fallbackIndex}`).slice(0, 31);
+  // Excel forbids \ / ? * [ ] :, leading/trailing ', length > 31, and reserved name 'History'
+  let cleaned = (name || '')
+    .replace(/[\\/?*[\]:]/g, '_')
+    .trim()
+    .replace(/^'+|'+$/g, '')
+    .trim();
+
+  if (!cleaned) cleaned = `Sheet${fallbackIndex}`;
+  if (cleaned.toLowerCase() === 'history') cleaned = 'History_';
+
+  const base = cleaned.slice(0, 31).replace(/^'+|'+$/g, '').trim() || `Sheet${fallbackIndex}`;
   let candidate = base;
   let n = 2;
-  while (used.has(candidate.toLowerCase())) {
+  while (used.has(candidate.toLowerCase()) || candidate.toLowerCase() === 'history') {
     const suffix = ` (${n++})`;
-    candidate = `${base.slice(0, 31 - suffix.length)}${suffix}`;
+    candidate = `${base.slice(0, Math.max(1, 31 - suffix.length))}${suffix}`.replace(/^'+|'+$/g, '');
   }
   used.add(candidate.toLowerCase());
   return candidate;
 }
 
-/**
- * Exports workbook sheets (including live formulas and cached numeric/text values)
- * as a binary `.xlsx`, `.xls`, or `.ods` file (`Uint8Array`) via SheetJS (`@e965/xlsx`).
- */
+const EXCEL_BIFF_ERRORS: Record<number, string> = {
+  0x00: '#NULL!',
+  0x07: '#DIV/0!',
+  0x0f: '#VALUE!',
+  0x17: '#REF!',
+  0x1d: '#NAME?',
+  0x24: '#NUM!',
+  0x2a: '#N/A',
+  0x2b: '#GETTING_DATA',
+};
+
+interface BahiXlsxSheetMeta {
+  formats?: CellFormatMap;
+  colWidths?: Record<number, number>;
+  rowHeights?: Record<number, number>;
+  tabColor?: string;
+}
+
 export function serializeWorkbookXLSX(
   sheets: SheetData[],
   computedBySheetId: Record<string, Record<string, string>> = {},
@@ -728,8 +805,24 @@ export function serializeWorkbookXLSX(
   const wb = XLSX.utils.book_new();
   const usedNames = new Set<string>();
 
-  sheets.forEach((sheet, idx) => {
-    const bounds = getPopulatedBounds(sheet.data);
+  const sourceList =
+    sheets && sheets.length > 0
+      ? sheets
+      : [{ id: 'sheet-1', name: 'Sheet1', data: {}, formats: {} } as SheetData];
+
+  const targetSheets =
+    options.activeSheetOnly && sourceList.length > 0
+      ? [
+          (options.activeSheetId
+            ? sourceList.find((s) => s.id === options.activeSheetId)
+            : undefined) || sourceList[0],
+        ]
+      : sourceList;
+
+  const metaBySheetName: Record<string, BahiXlsxSheetMeta> = {};
+
+  targetSheets.forEach((sheet, idx) => {
+    const bounds = getPopulatedBounds(sheet.data || {}, sheet.formats);
     const compMap = computedBySheetId[sheet.id] || {};
     const ws: XLSX.WorkSheet = {};
     let hasCell = false;
@@ -737,37 +830,38 @@ export function serializeWorkbookXLSX(
     for (let r = 1; r <= bounds.maxRow; r++) {
       for (let c = 0; c < bounds.maxCol; c++) {
         const cellId = `${colIndexToLetter(c)}${r}`;
-        const raw = sheet.data[cellId] ?? '';
+        const raw = sheet.data?.[cellId] ?? '';
         const fmt = sheet.formats?.[cellId];
         if (!raw) continue;
 
         hasCell = true;
         const addr = XLSX.utils.encode_cell({ r: r - 1, c });
+        const decimals = typeof fmt?.decimals === 'number' ? Math.max(0, Math.min(10, fmt.decimals)) : 2;
+        const decZeros = decimals > 0 ? `.${'0'.repeat(decimals)}` : '';
         const numFmtZ =
           fmt?.numberFormat === 'currency'
-            ? '$#,##0.00'
+            ? `$#,##0${decZeros}`
             : fmt?.numberFormat === 'percent'
-              ? '0.00%'
-              : undefined;
+              ? `0${decZeros}%`
+              : fmt?.numberFormat === 'number'
+                ? `#,##0${decZeros}`
+                : undefined;
 
         if (raw.startsWith('=')) {
           const comp = compMap[cellId] ?? '';
-          const numVal = Number(comp);
-          const isNum = comp !== '' && !isNaN(numVal) && isFinite(numVal);
+          const numVal = isStrictFiniteNumberLiteral(comp);
           const cellObj: XLSX.CellObject = {
             f: raw.slice(1),
-            t: isNum ? 'n' : 's',
-            v: isNum ? numVal : comp,
+            t: numVal !== null ? 'n' : 's',
+            v: numVal !== null ? numVal : comp,
           };
           if (numFmtZ) cellObj.z = numFmtZ;
           ws[addr] = cellObj;
         } else {
-          const numVal = Number(raw);
-          const isNum = raw.trim() !== '' && !isNaN(numVal) && isFinite(numVal);
-          const cellObj: XLSX.CellObject = isNum
-            ? { t: 'n', v: numVal }
-            : { t: 's', v: raw };
-          if (numFmtZ && isNum) cellObj.z = numFmtZ;
+          const numVal = isStrictFiniteNumberLiteral(raw);
+          const cellObj: XLSX.CellObject =
+            numVal !== null ? { t: 'n', v: numVal } : { t: 's', v: raw };
+          if (numFmtZ && numVal !== null) cellObj.z = numFmtZ;
           ws[addr] = cellObj;
         }
       }
@@ -782,9 +876,44 @@ export function serializeWorkbookXLSX(
       ws['!ref'] = 'A1:A1';
     }
 
+    if (sheet.colWidths && Object.keys(sheet.colWidths).length > 0) {
+      const colsArr: XLSX.ColInfo[] = [];
+      for (const [k, w] of Object.entries(sheet.colWidths)) {
+        const colIdx = parseInt(k, 10);
+        if (!isNaN(colIdx) && colIdx >= 0 && typeof w === 'number' && w > 0) {
+          colsArr[colIdx] = { wpx: w };
+        }
+      }
+      if (colsArr.length > 0) ws['!cols'] = colsArr;
+    }
+
+    if (sheet.rowHeights && Object.keys(sheet.rowHeights).length > 0) {
+      const rowsArr: XLSX.RowInfo[] = [];
+      for (const [k, h] of Object.entries(sheet.rowHeights)) {
+        const row1 = parseInt(k, 10);
+        if (!isNaN(row1) && row1 >= 1 && typeof h === 'number' && h > 0) {
+          rowsArr[row1 - 1] = { hpx: h };
+        }
+      }
+      if (rowsArr.length > 0) ws['!rows'] = rowsArr;
+    }
+
     const safeName = sanitizeExcelSheetName(sheet.name, usedNames, idx + 1);
+    metaBySheetName[safeName] = {
+      formats: sheet.formats && Object.keys(sheet.formats).length > 0 ? sheet.formats : undefined,
+      colWidths: sheet.colWidths,
+      rowHeights: sheet.rowHeights,
+      tabColor: sheet.tabColor,
+    };
     XLSX.utils.book_append_sheet(wb, ws, safeName);
   });
+
+  try {
+    const serializedMeta = JSON.stringify(metaBySheetName);
+    if (serializedMeta.length <= 250000) {
+      wb.Custprops = { ...(wb.Custprops || {}), __bahi_meta__: serializedMeta };
+    }
+  } catch (_) {}
 
   const written = XLSX.write(wb, {
     type: 'array',
@@ -793,10 +922,6 @@ export function serializeWorkbookXLSX(
   return written instanceof Uint8Array ? written : new Uint8Array(written);
 }
 
-/**
- * Parses binary or base64 workbooks (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`)
- * into multi-sheet `ParsedSheetResult` via SheetJS (`@e965/xlsx`), preserving formulas.
- */
 export function parseWorkbookXLSX(
   input: ArrayBuffer | Uint8Array | string,
   formatHint: ImportFormat = 'xlsx'
@@ -807,21 +932,32 @@ export function parseWorkbookXLSX(
           type: input.trim().startsWith('<') ? 'string' : 'base64',
           cellFormula: true,
           cellNF: true,
+          cellDates: true,
         })
       : XLSX.read(toUint8Array(input), {
           type: 'array',
           cellFormula: true,
           cellNF: true,
+          cellDates: true,
         });
 
   if (!wb.SheetNames || wb.SheetNames.length === 0) {
     throw new Error('No worksheets found in workbook file.');
   }
 
+  let customMeta: Record<string, BahiXlsxSheetMeta> = {};
+  try {
+    const rawMeta = (wb.Custprops as Record<string, any> | undefined)?.__bahi_meta__;
+    if (typeof rawMeta === 'string' && rawMeta.startsWith('{')) {
+      customMeta = JSON.parse(rawMeta);
+    }
+  } catch (_) {}
+
   const parsedSheets: ParsedSheetResult['sheets'] = wb.SheetNames.map((sheetName) => {
     const ws = wb.Sheets[sheetName];
+    const meta = customMeta[sheetName];
     const data: CellGrid = {};
-    const formats: CellFormatMap = {};
+    const formats: CellFormatMap = meta?.formats ? { ...meta.formats } : {};
     let maxRow = 1;
     let maxCol = 1;
 
@@ -839,9 +975,39 @@ export function parseWorkbookXLSX(
           const bahiId = `${colIndexToLetter(c)}${r + 1}`;
           if (cell.f) {
             data[bahiId] = cell.f.startsWith('=') ? cell.f : `=${cell.f}`;
-          } else if (cell.t === 'd') {
-            const val = cell.w || (cell.v instanceof Date ? cell.v.toISOString().slice(0, 10) : String(cell.v ?? ''));
-            if (val !== '') data[bahiId] = val;
+          } else if (cell.t === 'e') {
+            const errCode = typeof cell.v === 'number' ? EXCEL_BIFF_ERRORS[cell.v] : undefined;
+            data[bahiId] =
+              (typeof cell.w === 'string' && cell.w.startsWith('#') ? cell.w : undefined) ||
+              errCode ||
+              '#ERROR!';
+          } else if (cell.t === 'd' || cell.v instanceof Date) {
+            if (cell.v instanceof Date && !isNaN(cell.v.getTime())) {
+              data[bahiId] = cell.v.toISOString().slice(0, 10);
+            } else if (typeof cell.w === 'string' && cell.w) {
+              data[bahiId] = cell.w;
+            } else if (cell.v !== undefined) {
+              data[bahiId] = String(cell.v);
+            }
+          } else if (
+            cell.t === 'n' &&
+            typeof cell.v === 'number' &&
+            typeof cell.z === 'string' &&
+            XLSX.SSF?.is_date?.(cell.z)
+          ) {
+            try {
+              const dc = XLSX.SSF.parse_date_code(cell.v);
+              if (dc && dc.y) {
+                const yyyy = String(dc.y).padStart(4, '0');
+                const mm = String(dc.m).padStart(2, '0');
+                const dd = String(dc.d).padStart(2, '0');
+                data[bahiId] = `${yyyy}-${mm}-${dd}`;
+              } else {
+                data[bahiId] = cell.w || String(cell.v);
+              }
+            } catch (_) {
+              data[bahiId] = cell.w || String(cell.v);
+            }
           } else if (cell.t === 'b') {
             data[bahiId] = cell.v ? 'TRUE' : 'FALSE';
           } else if (cell.v !== undefined && cell.v !== null && String(cell.v) !== '') {
@@ -850,16 +1016,46 @@ export function parseWorkbookXLSX(
             data[bahiId] = cell.w;
           }
 
-          const nf = typeof cell.z === 'string' ? cell.z : '';
-          if (nf) {
-            if (nf.includes('%')) {
-              formats[bahiId] = { numberFormat: 'percent' };
-            } else if (nf.includes('$') || /[£€₹¥]/.test(nf)) {
-              formats[bahiId] = { numberFormat: 'currency' };
+          if (!formats[bahiId]) {
+            const nf = typeof cell.z === 'string' ? cell.z : '';
+            if (nf) {
+              if (nf.includes('%')) {
+                formats[bahiId] = { numberFormat: 'percent' };
+              } else if (nf.includes('$') || /[£€₹¥]/.test(nf)) {
+                formats[bahiId] = { numberFormat: 'currency' };
+              } else if (nf.includes('0.0') || nf.includes('#,##0')) {
+                formats[bahiId] = { numberFormat: 'number' };
+              }
             }
           }
         }
       }
+    }
+
+    let colWidths: Record<number, number> | undefined = meta?.colWidths ? { ...meta.colWidths } : undefined;
+    if (!colWidths && Array.isArray(ws?.['!cols'])) {
+      const cwMap: Record<number, number> = {};
+      ws['!cols'].forEach((colInfo, cIdx) => {
+        if (colInfo && typeof colInfo.wpx === 'number' && colInfo.wpx > 0) {
+          cwMap[cIdx] = Math.round(colInfo.wpx);
+        } else if (colInfo && typeof colInfo.wch === 'number' && colInfo.wch > 0) {
+          cwMap[cIdx] = Math.round(colInfo.wch * 7);
+        }
+      });
+      if (Object.keys(cwMap).length > 0) colWidths = cwMap;
+    }
+
+    let rowHeights: Record<number, number> | undefined = meta?.rowHeights ? { ...meta.rowHeights } : undefined;
+    if (!rowHeights && Array.isArray(ws?.['!rows'])) {
+      const rhMap: Record<number, number> = {};
+      ws['!rows'].forEach((rowInfo, rIdx) => {
+        if (rowInfo && typeof rowInfo.hpx === 'number' && rowInfo.hpx > 0) {
+          rhMap[rIdx + 1] = Math.round(rowInfo.hpx);
+        } else if (rowInfo && typeof rowInfo.hpt === 'number' && rowInfo.hpt > 0) {
+          rhMap[rIdx + 1] = Math.round(rowInfo.hpt);
+        }
+      });
+      if (Object.keys(rhMap).length > 0) rowHeights = rhMap;
     }
 
     return {
@@ -868,6 +1064,9 @@ export function parseWorkbookXLSX(
       formats,
       rowCount: maxRow,
       colCount: maxCol,
+      colWidths,
+      rowHeights,
+      tabColor: meta?.tabColor,
     };
   });
 
@@ -896,6 +1095,8 @@ export function serializeWorkbookJSON(
       formats: { ...s.formats },
       rowCount: s.rowCount,
       colCount: s.colCount,
+      ...(s.colWidths ? { colWidths: { ...s.colWidths } } : {}),
+      ...(s.rowHeights ? { rowHeights: { ...s.rowHeights } } : {}),
       tabColor: s.tabColor,
       selectedCell: s.selectedCell,
       selectionEnd: s.selectionEnd,
@@ -908,14 +1109,12 @@ function tryParseJsonOrNdjson(raw: string): unknown {
   try {
     return JSON.parse(raw);
   } catch (err) {
-    // Support newline-delimited JSON objects (NDJSON)
     const lines = raw
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
     if (lines.length > 1) {
-      const items = lines.map((line) => JSON.parse(line));
-      return items;
+      return lines.map((line) => JSON.parse(line));
     }
     throw err;
   }
@@ -933,43 +1132,66 @@ export function parseWorkbookJSON(input: string | unknown): ParsedSheetResult {
         const data: CellGrid = {};
         if (s.data && typeof s.data === 'object') {
           for (const [k, v] of Object.entries(s.data)) {
+            const cellParsed = parseCellId(k);
+            if (!cellParsed) continue;
             if (v !== null && v !== undefined && String(v) !== '') {
-              data[k.toUpperCase()] = String(v);
+              data[cellParsed.cellId] = String(v);
             }
           }
         }
-        const bounds = getPopulatedBounds(data);
-        const formats: CellFormatMap =
-          s.formats && typeof s.formats === 'object' ? { ...s.formats } : {};
+        const formats: CellFormatMap = {};
+        if (s.formats && typeof s.formats === 'object') {
+          for (const [k, fmt] of Object.entries(s.formats)) {
+            if (!fmt || typeof fmt !== 'object') continue;
+            const cellParsed = parseCellId(k);
+            formats[cellParsed ? cellParsed.cellId : k.toUpperCase()] = { ...fmt };
+          }
+        }
+        const bounds = getPopulatedBounds(data, formats);
         return {
           name: typeof s.name === 'string' && s.name.trim() ? s.name.trim() : `Sheet${idx + 1}`,
           data,
           formats,
           rowCount: Math.max(s.rowCount || 50, bounds.maxRow),
           colCount: Math.max(s.colCount || 26, bounds.maxCol),
+          colWidths: s.colWidths && typeof s.colWidths === 'object' ? { ...s.colWidths } : undefined,
+          rowHeights: s.rowHeights && typeof s.rowHeights === 'object' ? { ...s.rowHeights } : undefined,
           tabColor: typeof s.tabColor === 'string' ? s.tabColor : undefined,
         };
       });
 
-    if (normalized.length > 0) {
-      const activeMatch = wb.sheets.find((s) => s.id === wb.activeSheetId);
-      return {
-        format: 'json',
-        sheets: normalized,
-        activeSheetName: activeMatch?.name,
-      };
-    }
+    const finalSheets =
+      normalized.length > 0
+        ? normalized
+        : [{ name: 'Sheet1', data: {}, formats: {}, rowCount: 50, colCount: 26 }];
+    const activeMatch = wb.sheets.find((s) => s && s.id === wb.activeSheetId);
+    return {
+      format: 'json',
+      sheets: finalSheets,
+      activeSheetName: activeMatch?.name,
+    };
   }
 
-  // Format B: Multi-sheet map ({ Sheet1: CellGrid | any[][], Sheet2: ... }) or single CellGrid ({ A1: '10' })
+  // Format B: Multi-sheet map ({ Sheet1: CellGrid | any[][], Q1: ... }) or single CellGrid ({ A1: '10' })
   if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
     const entries = Object.entries(parsed as Record<string, unknown>);
-    const looksLikeCellGrid = entries.some(([k]) => parseCellId(k) !== null);
-    if (looksLikeCellGrid || entries.length === 0) {
+    const isPrimitiveCellValue = (v: unknown) =>
+      v === null ||
+      v === undefined ||
+      typeof v === 'string' ||
+      typeof v === 'number' ||
+      typeof v === 'boolean';
+
+    const looksLikeCellGrid =
+      entries.length === 0 ||
+      entries.every(([k, v]) => parseCellId(k) !== null && isPrimitiveCellValue(v));
+
+    if (looksLikeCellGrid) {
       const data: CellGrid = {};
       for (const [k, v] of entries) {
-        if (parseCellId(k) && v !== null && v !== undefined && String(v) !== '') {
-          data[k.toUpperCase()] = String(v);
+        const p = parseCellId(k);
+        if (p && v !== null && v !== undefined && String(v) !== '') {
+          data[p.cellId] = String(v);
         }
       }
       const bounds = getPopulatedBounds(data);
@@ -1014,7 +1236,7 @@ export function parseWorkbookJSON(input: string | unknown): ParsedSheetResult {
     }
   }
 
-  // Format C: 2D array (AOA) or Array of Records ([{ Name: 'A', Cost: 10 }])
+  // Format C: 2D array (AOA) or Array of Records
   if (Array.isArray(parsed)) {
     const first = parsed[0];
     const gridRes =
@@ -1050,12 +1272,16 @@ function escapeXml(str: string): string {
 }
 
 function unescapeXml(str: string): string {
-  return str
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, '&');
+  return str.replace(
+    /&(lt|gt|quot|apos|amp);/g,
+    (_full, ent: string) => {
+      if (ent === 'lt') return '<';
+      if (ent === 'gt') return '>';
+      if (ent === 'quot') return '"';
+      if (ent === 'apos') return "'";
+      return '&';
+    }
+  );
 }
 
 function formatKey(fmt?: CellFormat): string {
@@ -1071,15 +1297,19 @@ function formatKey(fmt?: CellFormat): string {
   });
 }
 
-function sanitizeXmlSheetName(name: string): string {
-  const cleaned = name.replace(/[\\/?*[\]:]/g, '_').trim();
-  return (cleaned || 'Sheet').slice(0, 31);
+function sanitizeUniqueXmlSheetName(name: string, used: Set<string>, fallbackIndex: number): string {
+  const cleaned = (name || '').replace(/[\\/?*[\]:]/g, '_').trim();
+  const base = (cleaned || `Sheet${fallbackIndex}`).slice(0, 31);
+  let candidate = base;
+  let n = 2;
+  while (used.has(candidate.toLowerCase())) {
+    const suffix = ` (${n++})`;
+    candidate = `${base.slice(0, Math.max(1, 31 - suffix.length))}${suffix}`;
+  }
+  used.add(candidate.toLowerCase());
+  return candidate;
 }
 
-/**
- * Exports all workbook sheets, formulas, computed values, and core styling
- * as Excel SpreadsheetML 2003 XML (opens cleanly in Microsoft Excel, LibreOffice, and Google Sheets).
- */
 export function serializeWorkbookExcelXML(
   sheets: SheetData[],
   computedBySheetId: Record<string, Record<string, string>> = {}
@@ -1112,23 +1342,48 @@ export function serializeWorkbookExcelXML(
           ? '<NumberFormat ss:Format="Currency" />'
           : fmt.numberFormat === 'percent'
             ? '<NumberFormat ss:Format="Percent" />'
-            : '';
+            : fmt.numberFormat === 'number'
+              ? '<NumberFormat ss:Format="0.00" />'
+              : '';
 
       styleDefs.push(`  <Style ss:ID="${id}">${alignTag}${fontTag}${bgTag}${numFmtTag}</Style>`);
     }
   }
 
+  const usedXmlNames = new Set<string>();
   const worksheetXmls: string[] = [];
-  for (const sheet of sheets) {
-    const bounds = getPopulatedBounds(sheet.data);
+
+  sheets.forEach((sheet, sIdx) => {
     const compMap = computedBySheetId[sheet.id] || {};
+    const populatedRows = new Map<number, Set<number>>();
+
+    const addCoord = (key: string) => {
+      const p = parseCellId(key);
+      if (!p) return;
+      let cols = populatedRows.get(p.row);
+      if (!cols) {
+        cols = new Set<number>();
+        populatedRows.set(p.row, cols);
+      }
+      cols.add(p.colIndex);
+    };
+
+    for (const [k, v] of Object.entries(sheet.data || {})) {
+      if (v !== undefined && v !== null && v !== '') addCoord(k);
+    }
+    for (const [k, fmt] of Object.entries(sheet.formats || {})) {
+      if (fmt && Object.keys(fmt).length > 0) addCoord(k);
+    }
+
+    const sortedRowNums = Array.from(populatedRows.keys()).sort((a, b) => a - b);
     const rowsXml: string[] = [];
 
-    for (let r = 1; r <= bounds.maxRow; r++) {
+    for (const r of sortedRowNums) {
+      const sortedColNums = Array.from(populatedRows.get(r)!).sort((a, b) => a - b);
       const cellsXml: string[] = [];
-      for (let c = 0; c < bounds.maxCol; c++) {
+      for (const c of sortedColNums) {
         const cellId = `${colIndexToLetter(c)}${r}`;
-        const raw = sheet.data[cellId] ?? '';
+        const raw = sheet.data?.[cellId] ?? '';
         const fmt = sheet.formats?.[cellId];
         if (!raw && !fmt) continue;
 
@@ -1139,16 +1394,14 @@ export function serializeWorkbookExcelXML(
 
         if (raw.startsWith('=')) {
           const comp = compMap[cellId] ?? '';
-          const numVal = Number(comp);
-          const isNum = comp !== '' && !isNaN(numVal) && isFinite(numVal);
-          const dataType = isNum ? 'Number' : 'String';
+          const numVal = isStrictFiniteNumberLiteral(comp);
+          const dataType = numVal !== null ? 'Number' : 'String';
           cellsXml.push(
             `    <Cell${idxAttr}${styleAttr} ss:Formula="${escapeXml(raw)}"><Data ss:Type="${dataType}">${escapeXml(comp)}</Data></Cell>`
           );
         } else if (raw !== '') {
-          const numVal = Number(raw);
-          const isNum = !isNaN(numVal) && isFinite(numVal) && raw.trim() !== '';
-          const dataType = isNum ? 'Number' : 'String';
+          const numVal = isStrictFiniteNumberLiteral(raw);
+          const dataType = numVal !== null ? 'Number' : 'String';
           cellsXml.push(
             `    <Cell${idxAttr}${styleAttr}><Data ss:Type="${dataType}">${escapeXml(raw)}</Data></Cell>`
           );
@@ -1162,10 +1415,11 @@ export function serializeWorkbookExcelXML(
       }
     }
 
+    const uniqueName = sanitizeUniqueXmlSheetName(sheet.name, usedXmlNames, sIdx + 1);
     worksheetXmls.push(
-      ` <Worksheet ss:Name="${escapeXml(sanitizeXmlSheetName(sheet.name))}">\n  <Table>\n${rowsXml.join('\n')}\n  </Table>\n </Worksheet>`
+      ` <Worksheet ss:Name="${escapeXml(uniqueName)}">\n  <Table>\n${rowsXml.join('\n')}\n  </Table>\n </Worksheet>`
     );
-  }
+  });
 
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -1184,16 +1438,16 @@ export function serializeWorkbookExcelXML(
 
 function getXmlAttr(attrs: string, name: string): string | undefined {
   const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const m = attrs.match(new RegExp(`(?:^|\\s)${escapedName}=["']([^"']*)["']`, 'i'));
-  return m ? unescapeXml(m[1]) : undefined;
+  const m = attrs.match(
+    new RegExp(`(?:^|\\s)${escapedName}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i')
+  );
+  if (!m) return undefined;
+  return unescapeXml(m[1] !== undefined ? m[1] : m[2] ?? '');
 }
 
-/**
- * Parses Excel SpreadsheetML XML (`.xml` / `.xls`) back into multi-sheet `ParsedSheetResult`.
- */
 export function parseWorkbookExcelXML(xmlText: string): ParsedSheetResult {
   const styleMap: Record<string, CellFormat> = {};
-  const styleRegex = /<Style\b([^>]*)>([\s\S]*?)<\/Style>/gi;
+  const styleRegex = /<Style\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/Style>/gi;
   let sm: RegExpExecArray | null;
 
   while ((sm = styleRegex.exec(xmlText)) !== null) {
@@ -1202,13 +1456,13 @@ export function parseWorkbookExcelXML(xmlText: string): ParsedSheetResult {
     const body = sm[2];
     const fmt: CellFormat = {};
 
-    const alignMatch = body.match(/<Alignment\b([^>]*)\/?>/i);
+    const alignMatch = body.match(/<Alignment\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?>/i);
     if (alignMatch) {
       const h = (getXmlAttr(alignMatch[1], 'ss:Horizontal') || '').toLowerCase();
       if (h === 'center' || h === 'right' || h === 'left') fmt.align = h;
     }
 
-    const fontMatch = body.match(/<Font\b([^>]*)\/?>/i);
+    const fontMatch = body.match(/<Font\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?>/i);
     if (fontMatch) {
       if (getXmlAttr(fontMatch[1], 'ss:Bold') === '1') fmt.bold = true;
       if (getXmlAttr(fontMatch[1], 'ss:Italic') === '1') fmt.italic = true;
@@ -1217,24 +1471,25 @@ export function parseWorkbookExcelXML(xmlText: string): ParsedSheetResult {
       if (color) fmt.textColor = color;
     }
 
-    const bgMatch = body.match(/<Interior\b([^>]*)\/?>/i);
+    const bgMatch = body.match(/<Interior\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?>/i);
     if (bgMatch) {
       const bg = getXmlAttr(bgMatch[1], 'ss:Color');
       if (bg) fmt.bgColor = bg;
     }
 
-    const nfMatch = body.match(/<NumberFormat\b([^>]*)\/?>/i);
+    const nfMatch = body.match(/<NumberFormat\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?>/i);
     if (nfMatch) {
       const nf = (getXmlAttr(nfMatch[1], 'ss:Format') || '').toLowerCase();
       if (nf.includes('currency') || nf.includes('$')) fmt.numberFormat = 'currency';
       else if (nf.includes('percent') || nf.includes('%')) fmt.numberFormat = 'percent';
+      else if (nf.includes('0.0') || nf.includes('#,##0')) fmt.numberFormat = 'number';
     }
 
     styleMap[id] = fmt;
   }
 
   const parsedSheets: ParsedSheetResult['sheets'] = [];
-  const wsRegex = /<Worksheet\b([^>]*)>([\s\S]*?)<\/Worksheet>/gi;
+  const wsRegex = /<Worksheet\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/Worksheet>/gi;
   let wm: RegExpExecArray | null;
 
   while ((wm = wsRegex.exec(xmlText)) !== null) {
@@ -1250,7 +1505,7 @@ export function parseWorkbookExcelXML(xmlText: string): ParsedSheetResult {
     let maxRow = 1;
     let maxCol = 1;
 
-    const rowRegex = /<Row\b([^>]*)>([\s\S]*?)<\/Row>/gi;
+    const rowRegex = /<Row\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/Row>/gi;
     let rm: RegExpExecArray | null;
     while ((rm = rowRegex.exec(wsBody)) !== null) {
       const rowIdxAttr = getXmlAttr(rm[1], 'ss:Index') || getXmlAttr(rm[1], 'Index');
@@ -1258,7 +1513,7 @@ export function parseWorkbookExcelXML(xmlText: string): ParsedSheetResult {
       if (currentRow > maxRow) maxRow = currentRow;
 
       let currentCol = 0;
-      const cellRegex = /<Cell\b([^>]*?)(?:\/>|>([\s\S]*?)<\/Cell>)/gi;
+      const cellRegex = /<Cell\b((?:"[^"]*"|'[^']*'|[^>"'])*)(?:\/>|>([\s\S]*?)<\/Cell>)/gi;
       let cm: RegExpExecArray | null;
       while ((cm = cellRegex.exec(rm[2])) !== null) {
         const cellAttrs = cm[1] || '';
@@ -1279,7 +1534,7 @@ export function parseWorkbookExcelXML(xmlText: string): ParsedSheetResult {
           continue;
         }
 
-        const dataMatch = cellBody.match(/<Data\b[^>]*>([\s\S]*?)<\/Data>/i);
+        const dataMatch = cellBody.match(/<Data\b(?:"[^"]*"|'[^']*'|[^>"'])*>([\s\S]*?)<\/Data>/i);
         if (dataMatch) {
           const val = unescapeXml(dataMatch[1]);
           if (val !== '') data[cellId] = val;
@@ -1308,19 +1563,54 @@ export function parseWorkbookExcelXML(xmlText: string): ParsedSheetResult {
 
 // --- 8. Self-Written Pure-JS PDF 1.4 Generator (.pdf) ---
 
-function sanitizePdfText(raw: string): string {
-  const mapped = raw
+const DEVANAGARI_TRANSLIT: Record<number, string> = {
+  0x0905: 'a', 0x0906: 'aa', 0x0907: 'i', 0x0908: 'ee', 0x0909: 'u', 0x090a: 'oo',
+  0x090f: 'e', 0x0910: 'ai', 0x0913: 'o', 0x0914: 'au',
+  0x0915: 'k', 0x0916: 'kh', 0x0917: 'g', 0x0918: 'gh', 0x091a: 'ch', 0x091b: 'chh',
+  0x091c: 'j', 0x091d: 'jh', 0x091f: 't', 0x0920: 'th', 0x0921: 'd', 0x0922: 'dh', 0x0923: 'n',
+  0x0924: 't', 0x0925: 'th', 0x0926: 'd', 0x0927: 'dh', 0x0928: 'n',
+  0x092a: 'p', 0x092b: 'ph', 0x092c: 'b', 0x092d: 'bh', 0x092e: 'm',
+  0x092f: 'y', 0x0930: 'r', 0x0932: 'l', 0x0935: 'v', 0x0936: 'sh', 0x0937: 'sh', 0x0938: 's', 0x0939: 'h',
+  0x093e: 'a', 0x093f: 'i', 0x0940: 'i', 0x0941: 'u', 0x0942: 'oo', 0x0947: 'e', 0x0948: 'ai',
+  0x094b: 'o', 0x094c: 'au', 0x094d: '', 0x0902: 'n', 0x0901: 'n',
+  0x0966: '0', 0x0967: '1', 0x0968: '2', 0x0969: '3', 0x096a: '4',
+  0x096b: '5', 0x096c: '6', 0x096d: '7', 0x096e: '8', 0x096f: '9',
+};
+
+function expandToWinAnsiPdfString(raw: string): string {
+  const pre = (raw || '')
+    .normalize('NFC')
+    .replace(/[\u200B-\u200D\uFEFF\u00AD\uFE0E\uFE0F]/g, '')
     .replace(/\u20B9/g, 'INR ')
     .replace(/\u20AC/g, 'EUR ')
     .replace(/\u00A3/g, 'GBP ')
     .replace(/\u00A5/g, 'JPY ')
+    .replace(/\u2122/g, 'TM')
     .replace(/[\u2013\u2014]/g, '-')
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/[\u201C\u201D]/g, '"')
     .replace(/\u2022/g, '*')
     .replace(/\u2026/g, '...')
-    .replace(/[^\x20-\x7E]/g, ' ');
-  return mapped.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+    .replace(/\u{1F680}/gu, '[*]')
+    .replace(/\u{1F4CA}/gu, '[Chart]');
+
+  let out = '';
+  for (const ch of pre) {
+    const cp = ch.codePointAt(0);
+    if (cp === undefined) continue;
+    if ((cp >= 0x20 && cp <= 0x7e) || (cp >= 0xa0 && cp <= 0xff)) {
+      out += ch;
+    } else if (DEVANAGARI_TRANSLIT[cp] !== undefined) {
+      out += DEVANAGARI_TRANSLIT[cp];
+    } else if (cp > 0xff) {
+      out += '?';
+    }
+  }
+  return out;
+}
+
+function escapePdfLiteralText(expanded: string): string {
+  return expanded.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
 }
 
 function pdfNumber(n: number): string {
@@ -1335,10 +1625,6 @@ function stringToAsciiBytes(str: string): Uint8Array {
   return out;
 }
 
-/**
- * Generates a valid multi-page PDF 1.4 binary (`Uint8Array`) of the spreadsheet workbook
- * without any native dependencies — ready for instant browser download or mobile sharing.
- */
 export function serializeWorkbookPDF(
   sheets: SheetData[],
   computedBySheetId: Record<string, Record<string, string>> = {},
@@ -1362,8 +1648,13 @@ export function serializeWorkbookPDF(
     Math.floor((usableTopY - usableBottomY - headerBarH) / rowH)
   );
 
+  const activeTarget =
+    options.activeSheetId && sheets.length > 0
+      ? sheets.find((s) => s.id === options.activeSheetId) || sheets[0]
+      : sheets[0];
+
   const targetSheets =
-    options.activeSheetOnly && sheets.length > 0 ? [sheets[0]] : sheets;
+    options.activeSheetOnly && sheets.length > 0 && activeTarget ? [activeTarget] : sheets;
 
   interface PdfPagePlan {
     sheetName: string;
@@ -1379,25 +1670,27 @@ export function serializeWorkbookPDF(
   const pagePlans: PdfPagePlan[] = [];
 
   targetSheets.forEach((sheet, sIdx) => {
-    const bounds = getPopulatedBounds(sheet.data);
+    const bounds = getPopulatedBounds(sheet.data || {});
     const compMap = computedBySheetId[sheet.id] || {};
     const maxRow = Math.max(1, bounds.maxRow);
     const maxCol = Math.max(1, bounds.maxCol);
 
-    // Measure column widths cleanly from header + sampled cells
     const colWidthsAll: number[] = [];
     const sampleRows = Math.min(maxRow, 120);
     for (let c = 0; c < maxCol; c++) {
       let maxLen = Math.max(3, colIndexToLetter(c).length);
       for (let r = 1; r <= sampleRows; r++) {
         const id = `${colIndexToLetter(c)}${r}`;
-        const txt = compMap[id] ?? sheet.data[id] ?? '';
-        if (txt.length > maxLen) maxLen = txt.length;
+        const raw = sheet.data?.[id] ?? '';
+        const comp = compMap[id] ?? raw;
+        const fmt = sheet.formats?.[id];
+        const formatted = comp !== '' ? formatDisplayValue(comp, fmt) : '';
+        const expanded = expandToWinAnsiPdfString(formatted);
+        if (expanded.length > maxLen) maxLen = expanded.length;
       }
       colWidthsAll.push(Math.max(46, Math.min(150, Math.round(maxLen * 5.3 + 14))));
     }
 
-    // Group columns into horizontal slices fitting within contentW
     const colSlices: Array<{ indices: number[]; widths: number[] }> = [];
     let curIndices: number[] = [];
     let curWidths: number[] = [];
@@ -1451,41 +1744,35 @@ export function serializeWorkbookPDF(
   }
 
   const totalPages = pagePlans.length;
-  const docTitle = sanitizePdfText(options.title || 'rn-bahi Spreadsheet');
-  const exportStamp = sanitizePdfText(new Date().toISOString().slice(0, 10));
+  const docTitle = escapePdfLiteralText(expandToWinAnsiPdfString(options.title || 'rn-bahi Spreadsheet'));
+  const exportStamp = escapePdfLiteralText(expandToWinAnsiPdfString(new Date().toISOString().slice(0, 10)));
 
-  // Build PDF object streams:
-  // 1: Catalog, 2: Pages, 3: Helvetica (/F1), 4: Helvetica-Bold (/F2),
-  // then for each page i: content stream object + Page object
   const objects: string[] = [];
   const pageObjIds: number[] = [];
 
-  // Placeholder slots 0..3 -> object numbers 1..4
-  objects.push(''); // 1: Catalog
-  objects.push(''); // 2: Pages
-  objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>'); // 3
-  objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>'); // 4
+  objects.push('');
+  objects.push('');
+  objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
+  objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
 
   pagePlans.forEach((plan, pageIdx) => {
     const cmds: string[] = [];
+    const safeSheetTitle = escapePdfLiteralText(expandToWinAnsiPdfString(plan.sheetName));
 
-    // Page title & metadata header
     cmds.push('0.08 0.11 0.20 rg');
-    cmds.push(`BT /F2 10.5 Tf ${pdfNumber(marginX)} ${pdfNumber(pageH - 22)} Td (${docTitle}  -  ${sanitizePdfText(plan.sheetName)}) Tj ET`);
+    cmds.push(`BT /F2 10.5 Tf ${pdfNumber(marginX)} ${pdfNumber(pageH - 22)} Td (${docTitle}  -  ${safeSheetTitle}) Tj ET`);
     cmds.push('0.40 0.45 0.54 rg');
     const rightLabel = `Page ${pageIdx + 1} of ${totalPages}  (${exportStamp})`;
     const estRightW = rightLabel.length * 4.6;
-    cmds.push(`BT /F1 8.5 Tf ${pdfNumber(pageW - marginX - estRightW)} ${pdfNumber(pageH - 22)} Td (${sanitizePdfText(rightLabel)}) Tj ET`);
+    cmds.push(`BT /F1 8.5 Tf ${pdfNumber(pageW - marginX - estRightW)} ${pdfNumber(pageH - 22)} Td (${escapePdfLiteralText(rightLabel)}) Tj ET`);
 
     const totalTableW = rowNumColW + plan.colWidths.reduce((a, b) => a + b, 0);
 
-    // Column Header Row background
     if (includeHeaders) {
       const hdrBottom = usableTopY - headerBarH;
       cmds.push('0.93 0.95 0.98 rg');
       cmds.push(`${pdfNumber(marginX)} ${pdfNumber(hdrBottom)} ${pdfNumber(totalTableW)} ${pdfNumber(headerBarH)} re f`);
 
-      // Header text labels
       cmds.push('0.20 0.25 0.33 rg');
       cmds.push(`BT /F2 8.5 Tf ${pdfNumber(marginX + 12)} ${pdfNumber(hdrBottom + 6)} Td (#) Tj ET`);
 
@@ -1499,13 +1786,11 @@ export function serializeWorkbookPDF(
       }
     }
 
-    // Data Rows
     const tableTopY = includeHeaders ? usableTopY - headerBarH : usableTopY;
     for (let r = plan.rowStart; r <= plan.rowEnd; r++) {
       const rOffset = r - plan.rowStart;
       const cellBottomY = tableTopY - (rOffset + 1) * rowH;
 
-      // Subtle zebra row tint
       if (r % 2 === 0) {
         cmds.push('0.975 0.98 0.99 rg');
         cmds.push(`${pdfNumber(marginX)} ${pdfNumber(cellBottomY)} ${pdfNumber(totalTableW)} ${pdfNumber(rowH)} re f`);
@@ -1524,14 +1809,16 @@ export function serializeWorkbookPDF(
         const c = plan.colIndices[idx];
         const cw = plan.colWidths[idx];
         const cellId = `${colIndexToLetter(c)}${r}`;
-        const raw = plan.sheet.data[cellId] ?? '';
+        const raw = plan.sheet.data?.[cellId] ?? '';
         const comp = plan.compMap[cellId] ?? raw;
         const fmt = plan.sheet.formats?.[cellId];
 
         if (comp !== '') {
+          const formatted = formatDisplayValue(comp, fmt);
+          const expanded = expandToWinAnsiPdfString(formatted);
           const maxChars = Math.max(2, Math.floor((cw - 8) / 4.8));
-          const clipped = comp.length > maxChars ? `${comp.slice(0, Math.max(1, maxChars - 2))}..` : comp;
-          const safeTxt = sanitizePdfText(clipped);
+          const clipped = expanded.length > maxChars ? `${expanded.slice(0, Math.max(1, maxChars - 2))}..` : expanded;
+          const safeTxt = escapePdfLiteralText(clipped);
           const fontRef = fmt?.bold ? '/F2' : '/F1';
           const isNumeric = !fmt?.align && !isNaN(Number(comp.replace(/[$,%\s]/g, '')));
           const align = fmt?.align || (isNumeric ? 'right' : 'left');
@@ -1551,18 +1838,14 @@ export function serializeWorkbookPDF(
       }
     }
 
-    // Crisp Gridlines
     const numRowsOnPage = plan.rowEnd - plan.rowStart + 1;
     const totalTableH = (includeHeaders ? headerBarH : 0) + numRowsOnPage * rowH;
     const tableBottomY = usableTopY - totalTableH;
 
     cmds.push('0.80 0.84 0.89 RG');
     cmds.push('0.45 w');
-
-    // Outer border
     cmds.push(`${pdfNumber(marginX)} ${pdfNumber(tableBottomY)} ${pdfNumber(totalTableW)} ${pdfNumber(totalTableH)} re S`);
 
-    // Horizontal lines
     if (includeHeaders) {
       const yHdr = usableTopY - headerBarH;
       cmds.push(`${pdfNumber(marginX)} ${pdfNumber(yHdr)} m ${pdfNumber(marginX + totalTableW)} ${pdfNumber(yHdr)} l S`);
@@ -1572,7 +1855,6 @@ export function serializeWorkbookPDF(
       cmds.push(`${pdfNumber(marginX)} ${pdfNumber(yLine)} m ${pdfNumber(marginX + totalTableW)} ${pdfNumber(yLine)} l S`);
     }
 
-    // Vertical lines
     let vx = marginX;
     if (includeHeaders) {
       vx += rowNumColW;
@@ -1597,7 +1879,6 @@ export function serializeWorkbookPDF(
   objects[0] = '<< /Type /Catalog /Pages 2 0 R >>';
   objects[1] = `<< /Type /Pages /Kids [${pageObjIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${pageObjIds.length} >>`;
 
-  // Assemble PDF + exact byte-offset xref table
   let pdf = '%PDF-1.4\n%\xE2\xE3\xCF\xD3\n';
   const offsets: number[] = [0];
 
@@ -1617,7 +1898,7 @@ export function serializeWorkbookPDF(
   return stringToAsciiBytes(pdf);
 }
 
-// --- 9. Universal Auto-Detect Entrypoint (Text + Binary .xlsx/.xls/.ods/.csv/.tsv/.txt/.json/.xml/.html) ---
+// --- 9. Universal Auto-Detect Entrypoint ---
 
 export function detectAndParseSpreadsheet(
   rawText: string,
@@ -1698,10 +1979,6 @@ export function detectAndParseSpreadsheet(
   };
 }
 
-/**
- * Inspects a file extension/MIME type to tell UI whether it is a delimited text format
- * (which displays Google Sheets Separator Type & Convert Text controls).
- */
 export function isDelimitedImportFormat(filenameOrFormat?: string): boolean {
   const lower = (filenameOrFormat || '').toLowerCase();
   return (
@@ -1714,11 +1991,6 @@ export function isDelimitedImportFormat(filenameOrFormat?: string): boolean {
   );
 }
 
-/**
- * Accepts either raw text (`string`) or binary bytes (`ArrayBuffer | Uint8Array`)
- * along with an optional filename or format hint (`.xlsx`, `.xls`, `.ods`, `.csv`, `.tsv`, `.txt`, `.json`, `.xml`, `.html`)
- * and routes to SheetJS (`@e965/xlsx`), JSON, XML, HTML, or built-in RFC-4180 delimited parsers automatically.
- */
 export function parseSpreadsheetInput(
   input: string | ArrayBuffer | Uint8Array,
   filenameOrHint?: string | ImportFormat,
@@ -1762,7 +2034,6 @@ export function parseSpreadsheetInput(
     return parseWorkbookXLSX(bytes, hint === 'ods' ? 'ods' : hint === 'xls' ? 'xls' : 'xlsx');
   }
 
-  // Note: `.xls` files can be either binary OLE2 OR SpreadsheetML XML/HTML text.
   const decoded = bytesToUtf8(bytes);
   return detectAndParseSpreadsheet(decoded, hint === 'xls' ? undefined : hint, options);
 }

@@ -1,7 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import { Platform, SafeAreaView, StatusBar, StyleSheet } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
-import { File, Paths } from 'expo-file-system';
+import { File as ExpoFile, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import {
   BahiSpreadsheet,
@@ -9,6 +9,22 @@ import {
   ImportFilePayload,
   ThemeMode,
 } from 'rn-bahi';
+
+function isBinarySpreadsheetAsset(name: string, bytes: Uint8Array): boolean {
+  if (/\.(xlsx|xlsm|xlsb|xls|ods)$/i.test(name)) {
+    return true;
+  }
+  if (bytes.length >= 4) {
+    // ZIP container (OOXML/ODS: PK\x03\x04) or Compound File Binary (legacy XLS: D0 CF 11 E0)
+    if (
+      (bytes[0] === 0x50 && bytes[1] === 0x4b) ||
+      (bytes[0] === 0xd0 && bytes[1] === 0xcf)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export default function App() {
   const [theme, setTheme] = useState<ThemeMode>('light');
@@ -36,10 +52,33 @@ export default function App() {
       return null;
     }
     const asset = picked.assets[0];
-    const file = new File(asset.uri);
-    const bytes = await file.bytes();
+    const name = asset.name || 'workbook';
+
+    if (Platform.OS === 'web') {
+      const webFile = (asset as { file?: { arrayBuffer?: () => Promise<ArrayBuffer> } }).file;
+      let buffer: ArrayBuffer;
+      if (webFile && typeof webFile.arrayBuffer === 'function') {
+        buffer = await webFile.arrayBuffer();
+      } else {
+        const response = await fetch(asset.uri);
+        buffer = await response.arrayBuffer();
+      }
+      const bytes = new Uint8Array(buffer);
+      const data: string | Uint8Array =
+        !isBinarySpreadsheetAsset(name, bytes) && typeof TextDecoder !== 'undefined'
+          ? new TextDecoder('utf-8').decode(bytes)
+          : bytes;
+      return {
+        name,
+        data,
+        mimeType: asset.mimeType,
+      };
+    }
+
+    const nativeFile = new ExpoFile(asset.uri);
+    const bytes = await nativeFile.bytes();
     return {
-      name: asset.name || 'workbook',
+      name,
       data: bytes,
       mimeType: asset.mimeType,
     };
@@ -50,7 +89,7 @@ export default function App() {
     const canShare = await Sharing.isAvailableAsync();
     if (!canShare) return false;
 
-    const outFile = new File(Paths.cache, payload.filename);
+    const outFile = new ExpoFile(Paths.cache, payload.filename);
     outFile.create({ overwrite: true, intermediates: true });
     await outFile.write(payload.content);
     await Sharing.shareAsync(outFile.uri, {
@@ -83,6 +122,5 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     paddingTop: Platform.OS === 'android' ? StatusBar.currentHeight || 0 : 0,
-    paddingBottom: Platform.OS === 'android' ? 24 : 0,
   },
 });

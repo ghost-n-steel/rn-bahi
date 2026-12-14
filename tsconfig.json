@@ -1,25 +1,26 @@
 {
-    "compilerOptions":  {
-                            "target":  "esnext",
-                            "module":  "esnext",
-                            "lib":  [
-                                        "es2020"
-                                    ],
-                            "jsx":  "react-native",
-                            "declaration":  true,
-                            "rootDir":  "./src",
-                            "outDir":  "./lib",
-                            "strict":  true,
-                            "esModuleInterop":  true,
-                            "skipLibCheck":  true,
-                            "forceConsistentCasingInFileNames":  true,
-                            "moduleResolution":  "bundler"
-                        },
-    "include":  [
-                    "src"
-                ],
-    "exclude":  [
-                    "node_modules",
-                    "lib"
-                ]
+  "compilerOptions": {
+    "target": "esnext",
+    "module": "node16",
+    "lib": [
+      "es2020",
+      "dom"
+    ],
+    "jsx": "react-jsx",
+    "declaration": true,
+    "rootDir": "./src",
+    "outDir": "./lib",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "moduleResolution": "node16"
+  },
+  "include": [
+    "src"
+  ],
+  "exclude": [
+    "node_modules",
+    "lib"
+  ]
 }

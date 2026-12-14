@@ -1,4 +1,4 @@
-const { getDefaultConfig } = require('expo/metro-config');
+﻿const { getDefaultConfig } = require('expo/metro-config');
 const path = require('path');
 
 const projectRoot = __dirname;
@@ -14,14 +14,20 @@ config.resolver.nodeModulesPaths = [
   path.resolve(projectRoot, 'node_modules'),
 ];
 
-// Block the root node_modules directory so duplicate react/react-native runtimes are never bundled
+// Block root node_modules while preserving Expo defaults
 const rootNodeModulesEscaped = path
   .resolve(workspaceRoot, 'node_modules')
-  .replace(/[/\\\\]/g, '[/\\\\\\\\\\\\\\\\]');
+  .replace(/[/\\\\]/g, '[/\\\\\\\\]');
+const rootBlockRegex = new RegExp(`^${rootNodeModulesEscaped}[/\\\\\\\\].*`);
 
-config.resolver.blockList = [
-  new RegExp(`^${rootNodeModulesEscaped}[/\\\\\\\\\\\\\\\\].*`),
-];
+const existingBlockList = config.resolver.blockList;
+if (Array.isArray(existingBlockList)) {
+  config.resolver.blockList = [...existingBlockList, rootBlockRegex];
+} else if (existingBlockList instanceof RegExp) {
+  config.resolver.blockList = [existingBlockList, rootBlockRegex];
+} else {
+  config.resolver.blockList = [rootBlockRegex];
+}
 
 // Force single instance of core libraries
 config.resolver.extraNodeModules = {

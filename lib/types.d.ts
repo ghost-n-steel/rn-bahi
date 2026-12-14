@@ -41,12 +41,16 @@ export interface ExportXLSXOptions {
     bookType?: 'xlsx' | 'xls' | 'ods';
     /** Export active sheet only instead of all sheets (default: false) */
     activeSheetOnly?: boolean;
+    /** Specific active sheet ID to export when activeSheetOnly is true */
+    activeSheetId?: string;
 }
 export interface ExportPDFOptions {
     /** Document title shown in the PDF page header */
     title?: string;
     /** Export only the currently active sheet instead of all sheets (default: false) */
     activeSheetOnly?: boolean;
+    /** Specific active sheet ID to export when activeSheetOnly is true */
+    activeSheetId?: string;
     /** Use landscape A4 orientation (default: true) */
     landscape?: boolean;
     /** Draw row numbers and column letters (default: true) */
@@ -101,6 +105,7 @@ export interface SheetData {
     selectedCell?: string;
     selectionEnd?: string;
 }
+export type SheetConfig = SheetData;
 export interface WorkbookExportData {
     version: 1;
     app: 'rn-bahi';
@@ -108,6 +113,87 @@ export interface WorkbookExportData {
     activeSheetId: string;
     sheets: SheetData[];
 }
+/**
+ * Pluggable storage adapter supporting synchronous stores (e.g. MMKV, Web Storage)
+ * and asynchronous stores (e.g. @react-native-async-storage/async-storage).
+ */
+export interface BahiStorageAdapter {
+    getItem: (key: string) => string | null | undefined | Promise<string | null | undefined>;
+    setItem: (key: string, value: string) => void | Promise<void>;
+    removeItem?: (key: string) => void | Promise<void>;
+}
+/** Identity metadata for local user or remote collaborator */
+export interface BahiUser {
+    id: string;
+    name: string;
+    color?: string;
+    avatarUrl?: string;
+}
+/** Live cursor/editing presence for a collaborator on a workbook sheet */
+export interface CollaboratorPresence {
+    user: BahiUser;
+    sheetId: string;
+    selectedCell?: string | null;
+    selectionEnd?: string | null;
+    editingCell?: string | null;
+    updatedAt?: number;
+    tabId?: string;
+}
+export type WorkbookOperationType = 'set_cells' | 'clear_cells' | 'set_sheet_meta' | 'add_sheet' | 'delete_sheet' | 'reorder_sheets' | 'replace_workbook';
+export interface WorkbookOperationBase {
+    opId?: string;
+    actorId?: string;
+    timestamp?: number;
+    rev?: number;
+}
+export interface SetCellsOperation extends WorkbookOperationBase {
+    type: 'set_cells';
+    sheetId: string;
+    cells?: Record<string, string | null>;
+    data?: Record<string, string | null>;
+    formats?: Record<string, Partial<CellFormat> | null>;
+}
+export interface ClearCellsOperation extends WorkbookOperationBase {
+    type: 'clear_cells';
+    sheetId: string;
+    cellIds?: string[];
+    cells?: string[];
+    clearFormats?: boolean;
+    clearAll?: boolean;
+}
+export interface SetSheetMetaOperation extends WorkbookOperationBase {
+    type: 'set_sheet_meta';
+    sheetId: string;
+    name?: string;
+    tabColor?: string | null;
+    rowCount?: number;
+    colCount?: number;
+    colWidths?: Record<number, number>;
+    rowHeights?: Record<number, number>;
+    meta?: Partial<Omit<SheetData, 'id' | 'data' | 'formats'>>;
+}
+export interface AddSheetOperation extends WorkbookOperationBase {
+    type: 'add_sheet';
+    sheet?: SheetData;
+    sheetId?: string;
+    name?: string;
+    tabColor?: string;
+    index?: number;
+}
+export interface DeleteSheetOperation extends WorkbookOperationBase {
+    type: 'delete_sheet';
+    sheetId: string;
+}
+export interface ReorderSheetsOperation extends WorkbookOperationBase {
+    type: 'reorder_sheets';
+    sheetIds: string[];
+}
+export interface ReplaceWorkbookOperation extends WorkbookOperationBase {
+    type: 'replace_workbook';
+    sheets: SheetData[];
+    activeSheetId?: string;
+}
+export type WorkbookOperation = SetCellsOperation | ClearCellsOperation | SetSheetMetaOperation | AddSheetOperation | DeleteSheetOperation | ReorderSheetsOperation | ReplaceWorkbookOperation;
 export interface BahiSpreadsheetProps {
     /** Initial number of rows per sheet (default: 50) */
     rows?: number;
@@ -161,6 +247,18 @@ export interface BahiSpreadsheetProps {
      * Set to null to disable persistence. (default: 'rn-bahi-workbook-v1')
      */
     persistKey?: string | null;
+    /** Custom sync or async storage adapter (e.g. Expo AsyncStorage or MMKV) */
+    storageAdapter?: BahiStorageAdapter;
+    /** Sync workbook edits and collaborator presence across browser tabs / instances (default: true when persistKey is set) */
+    enableMultiTabSync?: boolean;
+    /** Local user identity for multi-tab / collaborative presence */
+    user?: BahiUser;
+    /** Active remote collaborators to render cursor selections and editing badges */
+    collaborators?: CollaboratorPresence[];
+    /** Callback fired whenever local user selection or editing cell presence changes */
+    onPresenceChange?: (presence: CollaboratorPresence) => void;
+    /** Callback fired whenever a local workbook operation is committed */
+    onOperation?: (operation: WorkbookOperation) => void;
     /** Container style */
     style?: StyleProp<ViewStyle>;
     /** Disable user edits */
@@ -177,6 +275,8 @@ export interface BahiSpreadsheetRef {
     getComputedValue: (cellId: string) => string;
     /** Set value of a specific cell on the active sheet */
     setCellValue: (cellId: string, value: string) => void;
+    /** Set value of a specific cell on any sheet by sheetId */
+    setSheetCellValue: (sheetId: string, cellId: string, value: string) => void;
     /** Get formatting of a specific cell */
     getCellFormat: (cellId: string) => CellFormat;
     /** Apply formatting to a specific cell */
@@ -203,6 +303,10 @@ export interface BahiSpreadsheetRef {
     setActiveSheet: (idOrName: string) => void;
     /** Add a new sheet tab */
     addSheet: (name?: string) => void;
+    /** Apply one or more remote collaborative workbook operations */
+    applyRemoteOperations: (operations: WorkbookOperation | WorkbookOperation[]) => void;
+    /** Get current local user cursor/editing presence snapshot */
+    getPresence: () => CollaboratorPresence | null;
     /** Export workbook as binary Excel file bytes (.xlsx/.xls/.ods via SheetJS) */
     exportXLSX: (options?: ExportXLSXOptions) => Uint8Array;
     /** Export workbook or active sheet as binary PDF 1.4 bytes (.pdf) */

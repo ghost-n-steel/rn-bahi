@@ -29,12 +29,14 @@ import {
   computeSheetValues,
   evaluateFormula,
   formatDisplayValue,
+  formatSheetPrefix,
   parseCellId,
 } from './formulaEngine';
 import {
   buildClipboardPayload,
   ClipboardPayload,
   ColumnStats,
+  computeAutofillGrid,
   computeColumnStats,
   deleteColsInGrid,
   deleteRowsInGrid,
@@ -46,6 +48,9 @@ import {
   parseTSVToGrid,
   payloadToTSV,
   RangeBounds,
+  renameSheetInFormula,
+  shiftFormulaByOffset,
+  shiftFormulaReferencesInWorkbook,
   sortSheetByColumn,
 } from './gridOperations';
 import {
@@ -66,7 +71,17 @@ import {
   serializeWorkbookXLSX,
   sheetToAOA,
 } from './interop';
-import { flushWorkbook, loadWorkbook, saveWorkbook } from './storage';
+import {
+  broadcastTabPresence,
+  flushWorkbook,
+  getLocalTabId,
+  loadWorkbook,
+  loadWorkbookAsync,
+  PersistedWorkbook,
+  saveWorkbook,
+  subscribeWorkbookSync,
+  WorkbookSyncEvent,
+} from './storage';
 import {
   BahiSpreadsheetProps,
   BahiSpreadsheetRef,
@@ -74,6 +89,7 @@ import {
   CellFormat,
   CellFormatMap,
   CellGrid,
+  CollaboratorPresence,
   ExportAOAOptions,
   ExportDelimitedOptions,
   ExportFilePayload,
@@ -90,6 +106,7 @@ import {
   TextAlign,
   ThemeMode,
   WorkbookExportData,
+  WorkbookOperation,
 } from './types';
 
 interface HistorySnapshot {
@@ -881,19 +898,23 @@ interface GridCellProps {
   displayText: string;
   rawText: string;
   cellFormat?: CellFormat;
+  readOnly: boolean;
+  collaborators?: CollaboratorPresence[];
   isSelected: boolean;
   isMultiRange: boolean;
   isRangeCorner: boolean;
   isInRange: boolean;
   rangeEdgeMask: number;
   isDropTarget: boolean;
+  isAutofillTarget: boolean;
   isEditing: boolean;
   editingText: string;
   zoomScale: number;
   palette: PaletteTheme;
   onPressCell: (cellId: string, shiftKey: boolean) => void;
-  onCellMouseDown: (cellId: string, shiftKey: boolean, startMove: boolean) => void;
+  onCellMouseDown: (cellId: string, shiftKey: boolean, startMove: boolean, clickCount?: number) => void;
   onCellMouseEnter: (cellId: string) => void;
+  onStartFillHandle: (cellId: string) => void;
   onCellTouchHoldStart: (cellId: string) => void;
   onOpenCellContextMenu: (cellId: string, clientX: number, clientY: number) => void;
   onChangeInline: (text: string) => void;
@@ -909,12 +930,15 @@ const GridCell = memo(
     displayText,
     rawText,
     cellFormat,
+    readOnly,
+    collaborators,
     isSelected,
     isMultiRange,
     isRangeCorner,
     isInRange,
     rangeEdgeMask,
     isDropTarget,
+    isAutofillTarget,
     isEditing,
     editingText,
     zoomScale,
@@ -922,6 +946,7 @@ const GridCell = memo(
     onPressCell,
     onCellMouseDown,
     onCellMouseEnter,
+    onStartFillHandle,
     onCellTouchHoldStart,
     onOpenCellContextMenu,
     onChangeInline,
@@ -929,6 +954,9 @@ const GridCell = memo(
     onBlurInline,
   }: GridCellProps) => {
     const [grabHover, setGrabHover] = useState(false);
+    const touchDownPosRef = useRef<{ x: number; y: number } | null>(null);
+    const touchMovedTooFarRef = useRef(false);
+    const inlineComposingRef = useRef(false);
 
     useEffect(() => {
       if (!isSelected && !isInRange && grabHover) setGrabHover(false);
@@ -963,7 +991,13 @@ const GridCell = memo(
           : palette.cellText;
 
     const fmtBorderColor = cellFormat?.borderColor || palette.cellText;
-    const legacyBox = cellFormat?.border === 'box' || cellFormat?.border === 'all';
+    const hasExplicitSides =
+      cellFormat?.borderTop !== undefined ||
+      cellFormat?.borderBottom !== undefined ||
+      cellFormat?.borderLeft !== undefined ||
+      cellFormat?.borderRight !== undefined;
+    const legacyBox =
+      cellFormat?.border === 'all' || (cellFormat?.border === 'box' && !hasExplicitSides);
     const customTop = Boolean(cellFormat?.borderTop || legacyBox || cellFormat?.border === 'top');
     const customBottom = Boolean(
       cellFormat?.borderBottom || legacyBox || cellFormat?.border === 'bottom'
@@ -1003,9 +1037,10 @@ const GridCell = memo(
               if (e?.button === 0) {
                 e?.preventDefault?.();
                 const startMove =
+                  !readOnly &&
                   (isSelected || isInRange) &&
                   isPointerOnSelectionEdge(e, isSelected, rangeEdgeMask);
-                onCellMouseDown(cellId, Boolean(e?.shiftKey), startMove);
+                onCellMouseDown(cellId, Boolean(e?.shiftKey), startMove, e?.detail ?? 1);
               }
             },
             onMouseEnter: () => {
@@ -1026,8 +1061,28 @@ const GridCell = memo(
         onPress={(e: any) => {
           onPressCell(cellId, Boolean(e?.nativeEvent?.shiftKey));
         }}
+        onPressIn={(e: any) => {
+          touchMovedTooFarRef.current = false;
+          const ne = e?.nativeEvent;
+          if (ne && typeof ne.pageX === 'number' && typeof ne.pageY === 'number') {
+            touchDownPosRef.current = { x: ne.pageX, y: ne.pageY };
+          } else {
+            touchDownPosRef.current = null;
+          }
+        }}
+        onTouchMove={(e: any) => {
+          const origin = touchDownPosRef.current;
+          const t = e?.nativeEvent?.touches?.[0] || e?.nativeEvent;
+          if (origin && t && typeof t.pageX === 'number' && typeof t.pageY === 'number') {
+            const dx = t.pageX - origin.x;
+            const dy = t.pageY - origin.y;
+            if (dx * dx + dy * dy > 36) {
+              touchMovedTooFarRef.current = true;
+            }
+          }
+        }}
         onLongPress={() => {
-          if (!isEditing) {
+          if (!isEditing && !touchMovedTooFarRef.current) {
             onCellTouchHoldStart(cellId);
           }
         }}
@@ -1081,6 +1136,21 @@ const GridCell = memo(
             backgroundColor: palette.selectedRangeBg,
             zIndex: 12,
           },
+          isAutofillTarget && {
+            borderColor: palette.selectionBorder,
+            borderWidth: 2,
+            borderStyle: 'dashed',
+            backgroundColor: palette.selectedRangeBg,
+            zIndex: 12,
+          },
+          !isSelected &&
+            !isInRange &&
+            collaborators &&
+            collaborators.length > 0 && {
+              borderColor: collaborators[0].user.color || '#ec4899',
+              borderWidth: 2,
+              zIndex: 14,
+            },
           Platform.OS === 'web' && ({ outlineStyle: 'none', outlineWidth: 0 } as any),
           Platform.OS === 'web' && !isEditing && ({ userSelect: 'none' } as any),
           Platform.OS === 'web' && grabHover && !isEditing && ({ cursor: 'grab' } as any),
@@ -1100,18 +1170,55 @@ const GridCell = memo(
             }}
           />
         ) : null}
+        {collaborators && collaborators.length > 0 && !isEditing ? (
+          <View
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              top: 0,
+              right: 0,
+              backgroundColor: collaborators[0].user.color || '#ec4899',
+              paddingHorizontal: 4,
+              paddingVertical: 1,
+              borderBottomLeftRadius: 3,
+              zIndex: 30,
+              maxWidth: Math.max(24, width - 4),
+            }}
+          >
+            <Text
+              numberOfLines={1}
+              style={{ color: '#ffffff', fontSize: 9, fontWeight: '700' }}
+            >
+              {collaborators[0].editingCell === cellId
+                ? `✎ ${collaborators[0].user.name}`
+                : collaborators[0].user.name}
+            </Text>
+          </View>
+        ) : null}
         {isEditing ? (
           <TextInput
             autoFocus
             value={editingText}
             onChangeText={onChangeInline}
+            {...(Platform.OS === 'web'
+              ? ({
+                  onCompositionStart: () => {
+                    inlineComposingRef.current = true;
+                  },
+                  onCompositionEnd: () => {
+                    inlineComposingRef.current = false;
+                  },
+                } as any)
+              : {})}
             onKeyPress={(e: any) => {
-              const key = e?.nativeEvent?.key;
+              const ne = e?.nativeEvent;
+              if (inlineComposingRef.current || ne?.isComposing || ne?.keyCode === 229) return;
+              const key = ne?.key;
               if (key === 'Enter' || key === 'Tab' || key === 'Escape') {
                 e?.preventDefault?.();
                 e?.stopPropagation?.();
                 enterHandledRef.current = true;
-                onInlineKeyAction(key, Boolean(e?.nativeEvent?.shiftKey));
+                onInlineKeyAction(key, Boolean(ne?.shiftKey));
               }
             }}
             onSubmitEditing={() => {
@@ -1162,15 +1269,33 @@ const GridCell = memo(
           </Text>
         ) : null}
 
-        {isRangeCorner && !isEditing && (
-          <View
-            pointerEvents="none"
+        {isRangeCorner && !isEditing && !readOnly && (
+          <Pressable
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            onPressIn={(e: any) => {
+              e?.stopPropagation?.();
+              if (Platform.OS !== 'web') {
+                onStartFillHandle(cellId);
+              }
+            }}
+            {...(Platform.OS === 'web'
+              ? ({
+                  onMouseDown: (e: any) => {
+                    if (e?.button === 0) {
+                      e?.preventDefault?.();
+                      e?.stopPropagation?.();
+                      onStartFillHandle(cellId);
+                    }
+                  },
+                } as any)
+              : {})}
             style={[
               styles.fillHandle,
               {
                 backgroundColor: palette.selectionBorder,
                 borderColor: palette.cellBg,
               },
+              Platform.OS === 'web' && ({ cursor: 'crosshair' } as any),
             ]}
           />
         )}
@@ -1199,16 +1324,21 @@ interface GridRowProps {
   rangeCornerCol: number;
   editingCol: number;
   editingText: string;
+  readOnly: boolean;
+  collaboratorsByCell: Record<string, CollaboratorPresence[]>;
   rangeMinCol: number;
   rangeMaxCol: number;
   rangeRowEdgeMask: number;
   dropMinCol: number;
   dropMaxCol: number;
+  autofillMinCol: number;
+  autofillMaxCol: number;
   zoomScale: number;
   palette: PaletteTheme;
   onPressCell: (cellId: string, shiftKey: boolean) => void;
-  onCellMouseDown: (cellId: string, shiftKey: boolean, startMove: boolean) => void;
+  onCellMouseDown: (cellId: string, shiftKey: boolean, startMove: boolean, clickCount?: number) => void;
   onCellMouseEnter: (cellId: string) => void;
+  onStartFillHandle: (cellId: string) => void;
   onCellTouchHoldStart: (cellId: string) => void;
   onOpenCellContextMenu: (cellId: string, clientX: number, clientY: number) => void;
   onChangeInline: (text: string) => void;
@@ -1233,16 +1363,21 @@ const GridRow = memo(
     rangeCornerCol,
     editingCol,
     editingText,
+    readOnly,
+    collaboratorsByCell,
     rangeMinCol,
     rangeMaxCol,
     rangeRowEdgeMask,
     dropMinCol,
     dropMaxCol,
+    autofillMinCol,
+    autofillMaxCol,
     zoomScale,
     palette,
     onPressCell,
     onCellMouseDown,
     onCellMouseEnter,
+    onStartFillHandle,
     onCellTouchHoldStart,
     onOpenCellContextMenu,
     onChangeInline,
@@ -1269,6 +1404,8 @@ const GridRow = memo(
           const isEditing = editingCol === colIdx;
           const isInRange = rowInRange && colIdx >= rangeMinCol && colIdx <= rangeMaxCol;
           const isDropTarget = dropMinCol !== -1 && colIdx >= dropMinCol && colIdx <= dropMaxCol;
+          const isAutofillTarget =
+            autofillMinCol !== -1 && colIdx >= autofillMinCol && colIdx <= autofillMaxCol;
 
           let rangeEdgeMask = 0;
           if (isInRange) {
@@ -1286,12 +1423,15 @@ const GridRow = memo(
               displayText={displayText}
               rawText={rawVal}
               cellFormat={fmt}
+              readOnly={readOnly}
+              collaborators={collaboratorsByCell[cellId]}
               isSelected={isSelected}
               isMultiRange={isMultiRange}
               isRangeCorner={rangeCornerCol === colIdx}
               isInRange={isInRange}
               rangeEdgeMask={rangeEdgeMask}
               isDropTarget={isDropTarget}
+              isAutofillTarget={isAutofillTarget}
               isEditing={isEditing}
               editingText={isEditing ? editingText : ''}
               zoomScale={zoomScale}
@@ -1299,6 +1439,7 @@ const GridRow = memo(
               onPressCell={onPressCell}
               onCellMouseDown={onCellMouseDown}
               onCellMouseEnter={onCellMouseEnter}
+              onStartFillHandle={onStartFillHandle}
               onCellTouchHoldStart={onCellTouchHoldStart}
               onOpenCellContextMenu={onOpenCellContextMenu}
               onChangeInline={onChangeInline}
@@ -1341,6 +1482,12 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       showSheetTabs = true,
       showThemeToggle = true,
       persistKey = 'rn-bahi-workbook-v1',
+      storageAdapter,
+      enableMultiTabSync = true,
+      user,
+      collaborators,
+      onPresenceChange,
+      onOperation,
       style,
       readOnly = false,
       theme,
@@ -1354,17 +1501,13 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     const defaultColCount = Array.isArray(columns) ? columns.length : Math.max(1, columns);
 
     // Initialize workbook from persisted store -> initialSheets -> initialData
-    const initialWorkbook = useMemo(() => {
-      const persisted = loadWorkbook(persistKey);
-      if (persisted && persisted.sheets.length > 0) {
-        return persisted;
-      }
+    const buildFallbackWorkbook = useCallback((): PersistedWorkbook => {
       if (initialSheets && initialSheets.length > 0) {
         return {
           sheets: initialSheets.map((s) => ({
             ...s,
-            data: s.data || {},
-            formats: s.formats || {},
+            data: { ...(s.data || {}) },
+            formats: { ...(s.formats || {}) },
             rowCount: s.rowCount ?? rows,
             colCount: s.colCount ?? defaultColCount,
             selectedCell: s.selectedCell || 'A1',
@@ -1377,7 +1520,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       const firstSheet: SheetData = {
         id: 'sheet-1',
         name: 'Sheet1',
-        data: initialData || {},
+        data: { ...(initialData || {}) },
         formats: {},
         rowCount: rows,
         colCount: defaultColCount,
@@ -1389,6 +1532,18 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         zoom: 100,
         themeMode: initialThemeProp,
       };
+    }, [initialSheets, initialData, rows, defaultColCount, initialThemeProp]);
+
+    const initialWorkbook = useMemo(() => {
+      const persisted = loadWorkbook(persistKey, storageAdapter);
+      if (persisted && persisted.sheets.length > 0) {
+        const hasActive = persisted.sheets.some((s) => s.id === persisted.activeSheetId);
+        return {
+          ...persisted,
+          activeSheetId: hasActive ? persisted.activeSheetId : persisted.sheets[0].id,
+        };
+      }
+      return buildFallbackWorkbook();
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
@@ -1398,6 +1553,35 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     const [themeMode, setThemeMode] = useState<ThemeMode>(
       initialWorkbook.themeMode || initialThemeProp
     );
+    const [tabPresences, setTabPresences] = useState<Record<string, CollaboratorPresence>>({});
+    const [autofillPreviewBounds, setAutofillPreviewBounds] = useState<RangeBounds | null>(null);
+
+    const instanceIdRef = useRef<string>(
+      `bahi-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
+    );
+    const localPresenceTabIdRef = useRef<string>(`${getLocalTabId()}:${instanceIdRef.current}`);
+    const sheetsRef = useRef<SheetData[]>(initialWorkbook.sheets);
+    const activeSheetIdRef = useRef<string>(initialWorkbook.activeSheetId);
+    const zoomRef = useRef<number>(initialWorkbook.zoom || 100);
+    zoomRef.current = zoom;
+    const themeModeRef = useRef<ThemeMode>(initialWorkbook.themeMode || initialThemeProp);
+    themeModeRef.current = themeMode;
+    const hasLocalEditRef = useRef<boolean>(false);
+    const pendingSaveRef = useRef<boolean>(false);
+    const applyingRemoteRef = useRef<boolean>(false);
+    const instanceFocusedRef = useRef<boolean>(false);
+    const isComposingRef = useRef<boolean>(false);
+    const onChangeRef = useRef(onChange);
+    onChangeRef.current = onChange;
+    const onSheetsChangeRef = useRef(onSheetsChange);
+    onSheetsChangeRef.current = onSheetsChange;
+    const onOperationRef = useRef(onOperation);
+    onOperationRef.current = onOperation;
+    const onPresenceChangeRef = useRef(onPresenceChange);
+    onPresenceChangeRef.current = onPresenceChange;
+    const readOnlyRef = useRef(readOnly);
+    readOnlyRef.current = readOnly;
+    const prevPersistSigRef = useRef<string | null | undefined>(persistKey);
 
     // Sync if parent explicitly changes theme/isDark props
     useEffect(() => {
@@ -1411,6 +1595,17 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     // Undo/Redo stacks keyed by sheetId
     const [undoMap, setUndoMap] = useState<Record<string, HistorySnapshot[]>>({});
     const [redoMap, setRedoMap] = useState<Record<string, HistorySnapshot[]>>({});
+    const undoMapRef = useRef<Record<string, HistorySnapshot[]>>({});
+    const redoMapRef = useRef<Record<string, HistorySnapshot[]>>({});
+    const editingCellRef = useRef<string | null>(null);
+    const formulaPointRef = useRef<{
+      originSheetId: string;
+      originSheetName: string;
+      targetCellId: string;
+      baseFormula: string;
+      viaFormulaBar: boolean;
+      lastInsertedLen: number;
+    } | null>(null);
 
     // Local editing draft state
     const [editingCell, setEditingCell] = useState<string | null>(null);
@@ -1423,6 +1618,17 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     // Vicharhub-style collapsible Formulas Help banner & quick row adder
     const [showFormulasHelp, setShowFormulasHelp] = useState<boolean>(false);
     const [hoveredFormulaName, setHoveredFormulaName] = useState<string | null>(null);
+    const [formulaSearch, setFormulaSearch] = useState<string>('');
+    const filteredFormulaCatalog = useMemo(() => {
+      const q = formulaSearch.trim().toLowerCase();
+      if (!q) return FORMULA_CATALOG;
+      return FORMULA_CATALOG.filter(
+        (item) =>
+          item.name.toLowerCase().includes(q) ||
+          item.signature.toLowerCase().includes(q) ||
+          item.description.toLowerCase().includes(q),
+      );
+    }, [formulaSearch]);
     const [rowsToAddText, setRowsToAddText] = useState<string>('10');
 
     // Popover / Menu states
@@ -1543,6 +1749,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       | { kind: 'col'; startCol: number; count: number; destCol: number }
       | { kind: 'col-resize'; colIndex: number; startX: number; startWidth: number; currentWidth: number }
       | { kind: 'row-resize'; rowNum: number; startY: number; startHeight: number; currentHeight: number }
+      | { kind: 'autofill'; sourceBounds: RangeBounds; targetBounds: RangeBounds }
     >(null);
     const tooltipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const menuFocusIdxRef = useRef<number>(-1);
@@ -1665,13 +1872,127 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       );
     }, [gridSize.width, gridSize.height, colOffsets, rowOffsets, currentCols, currentRows]);
 
-    // Persist workbook (memory immediate, localStorage debounced 300ms)
+    // Re-hydrate on persistKey / storageAdapter changes (supports Expo AsyncStorage/MMKV)
     useEffect(() => {
-      saveWorkbook(persistKey, { sheets, activeSheetId, zoom, themeMode });
+      let cancelled = false;
+      const keyChanged = prevPersistSigRef.current !== persistKey;
+      prevPersistSigRef.current = persistKey;
+      if (keyChanged) {
+        hasLocalEditRef.current = false;
+        pendingSaveRef.current = false;
+        const syncLoaded = loadWorkbook(persistKey, storageAdapter);
+        const nextWb = syncLoaded && syncLoaded.sheets.length > 0 ? syncLoaded : buildFallbackWorkbook();
+        const hasActive = nextWb.sheets.some((s) => s.id === nextWb.activeSheetId);
+        const safeActiveId = hasActive ? nextWb.activeSheetId : nextWb.sheets[0].id;
+        applyingRemoteRef.current = true;
+        sheetsRef.current = nextWb.sheets;
+        activeSheetIdRef.current = safeActiveId;
+        setSheets(nextWb.sheets);
+        setActiveSheetId(safeActiveId);
+        if (nextWb.zoom) setZoom(nextWb.zoom);
+        if (nextWb.themeMode) setThemeMode(nextWb.themeMode);
+        setTimeout(() => { applyingRemoteRef.current = false; }, 0);
+      }
+      if (persistKey && storageAdapter) {
+        loadWorkbookAsync(persistKey, storageAdapter)
+          .then((loaded) => {
+            if (cancelled || !loaded || loaded.sheets.length === 0 || hasLocalEditRef.current) return;
+            const hasActive = loaded.sheets.some((s) => s.id === loaded.activeSheetId);
+            const safeActiveId = hasActive ? loaded.activeSheetId : loaded.sheets[0].id;
+            applyingRemoteRef.current = true;
+            sheetsRef.current = loaded.sheets;
+            activeSheetIdRef.current = safeActiveId;
+            setSheets(loaded.sheets);
+            setActiveSheetId(safeActiveId);
+            if (loaded.zoom) setZoom(loaded.zoom);
+            if (loaded.themeMode) setThemeMode(loaded.themeMode);
+            setTimeout(() => { applyingRemoteRef.current = false; }, 0);
+          })
+          .catch(() => {});
+      }
+      return () => { cancelled = true; };
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [persistKey, storageAdapter]);
+
+    // Persist ONLY when local edits are pending (prevents idle-tab clobbering)
+    useEffect(() => {
+      if (pendingSaveRef.current && !applyingRemoteRef.current) {
+        pendingSaveRef.current = false;
+        saveWorkbook(persistKey, { sheets, activeSheetId, zoom, themeMode }, storageAdapter);
+      }
       if (onSheetsChange) {
         onSheetsChange(sheets, activeSheetId);
       }
-    }, [sheets, activeSheetId, zoom, themeMode, persistKey, onSheetsChange]);
+    }, [sheets, activeSheetId, zoom, themeMode, persistKey, storageAdapter, onSheetsChange]);
+
+    // Cross-tab & in-process real-time sync (BroadcastChannel + storage + presence)
+    useEffect(() => {
+      if (!persistKey || !enableMultiTabSync) return;
+      return subscribeWorkbookSync(persistKey, (ev: WorkbookSyncEvent) => {
+        if (ev.type === 'presence') {
+          const p = ev.presence;
+          if (!p || p.tabId === localPresenceTabIdRef.current) return;
+          const now = Date.now();
+          setTabPresences((prev) => {
+            const next: Record<string, CollaboratorPresence> = {};
+            for (const [k, ex] of Object.entries(prev)) {
+              if (now - (ex.updatedAt || 0) < 30000) next[k] = ex;
+            }
+            next[p.tabId || p.user.id] = p;
+            return next;
+          });
+          return;
+        }
+        if (ev.senderId === getLocalTabId()) return;
+        if (ev.type === 'clear') {
+          const fallback = buildFallbackWorkbook();
+          applyingRemoteRef.current = true;
+          sheetsRef.current = fallback.sheets;
+          activeSheetIdRef.current = fallback.activeSheetId;
+          setSheets(fallback.sheets);
+          setActiveSheetId(fallback.activeSheetId);
+          setTimeout(() => { applyingRemoteRef.current = false; }, 0);
+          return;
+        }
+        if (ev.type === 'workbook' && ev.workbook && ev.workbook.sheets.length > 0) {
+          const incoming = ev.workbook;
+          const prevById = new Map(sheetsRef.current.map((s) => [s.id, s]));
+          const nextSheets = incoming.sheets.map((rs) => {
+            const localSheet = prevById.get(rs.id);
+            const maxR = rs.rowCount ?? rows;
+            const maxC = rs.colCount ?? defaultColCount;
+            const clampCell = (id?: string): string | undefined => {
+              if (!id) return undefined;
+              const p = parseCellId(id);
+              if (!p) return 'A1';
+              return `${colIndexToLetter(Math.min(maxC - 1, Math.max(0, p.colIndex)))}${Math.min(maxR, Math.max(1, p.row))}`;
+            };
+            return {
+              ...rs,
+              data: { ...(rs.data || {}) },
+              formats: { ...(rs.formats || {}) },
+              colWidths: rs.colWidths ? { ...rs.colWidths } : undefined,
+              rowHeights: rs.rowHeights ? { ...rs.rowHeights } : undefined,
+              selectedCell: localSheet ? clampCell(localSheet.selectedCell) || 'A1' : rs.selectedCell || 'A1',
+              selectionEnd: localSheet ? clampCell(localSheet.selectionEnd) : rs.selectionEnd,
+            };
+          });
+          const curActiveId = activeSheetIdRef.current;
+          const activeExists = nextSheets.some((s) => s.id === curActiveId);
+          const nextActiveId = activeExists
+            ? curActiveId
+            : nextSheets.some((s) => s.id === incoming.activeSheetId)
+              ? incoming.activeSheetId
+              : nextSheets[0].id;
+          applyingRemoteRef.current = true;
+          sheetsRef.current = nextSheets;
+          activeSheetIdRef.current = nextActiveId;
+          setSheets(nextSheets);
+          if (!activeExists) setActiveSheetId(nextActiveId);
+          setTimeout(() => { applyingRemoteRef.current = false; }, 0);
+        }
+      });
+    }, [persistKey, enableMultiTabSync, buildFallbackWorkbook, rows, defaultColCount]);
 
     // Handle Web mousemove & mouseup to finalize drag selection, border drag-to-move, and col/row resize
     useEffect(() => {
@@ -1768,6 +2089,16 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             if (drag.currentHeight !== drag.startHeight) {
               stateRef.current.setRowHeightsBase([drag.rowNum], drag.currentHeight);
             }
+          } else if (drag.kind === 'autofill') {
+            setAutofillPreviewBounds(null);
+            if (
+              drag.targetBounds.minCol !== drag.sourceBounds.minCol ||
+              drag.targetBounds.maxCol !== drag.sourceBounds.maxCol ||
+              drag.targetBounds.minRow !== drag.sourceBounds.minRow ||
+              drag.targetBounds.maxRow !== drag.sourceBounds.maxRow
+            ) {
+              stateRef.current.commitAutofillRange(drag.sourceBounds, drag.targetBounds);
+            }
           }
           return;
         }
@@ -1794,23 +2125,30 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       };
     }, []);
 
-    // Flush storage on unmount & browser tab hide/unload
+    // Flush storage ONLY on unmount, pagehide/beforeunload, or visibility === 'hidden'
     useEffect(() => {
       if (Platform.OS === 'web') {
         const g = globalThis as any;
-        const handleFlush = () => flushWorkbook(persistKey);
-        g.addEventListener?.('beforeunload', handleFlush);
-        g.document?.addEventListener?.('visibilitychange', handleFlush);
+        const handleUnloadFlush = () => flushWorkbook(persistKey, storageAdapter);
+        const handleVisibilityFlush = () => {
+          if (g.document?.visibilityState === 'hidden') {
+            flushWorkbook(persistKey, storageAdapter);
+          }
+        };
+        g.addEventListener?.('beforeunload', handleUnloadFlush);
+        g.addEventListener?.('pagehide', handleUnloadFlush);
+        g.document?.addEventListener?.('visibilitychange', handleVisibilityFlush);
         return () => {
-          handleFlush();
-          g.removeEventListener?.('beforeunload', handleFlush);
-          g.document?.removeEventListener?.('visibilitychange', handleFlush);
+          handleUnloadFlush();
+          g.removeEventListener?.('beforeunload', handleUnloadFlush);
+          g.removeEventListener?.('pagehide', handleUnloadFlush);
+          g.document?.removeEventListener?.('visibilitychange', handleVisibilityFlush);
         };
       }
       return () => {
-        flushWorkbook(persistKey);
+        flushWorkbook(persistKey, storageAdapter);
       };
-    }, [persistKey]);
+    }, [persistKey, storageAdapter]);
 
     // Sync Name Box display when selection changes
     useEffect(() => {
@@ -1858,6 +2196,61 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     );
 
     const selectedParsed = useMemo(() => parseCellId(selectedCell), [selectedCell]);
+
+    const localPresenceSnapshot = useMemo<CollaboratorPresence>(
+      () => ({
+        user: user || {
+          id: localPresenceTabIdRef.current,
+          name: `Tab ${instanceIdRef.current.slice(-4)}`,
+          color: resolvedAccent,
+        },
+        tabId: localPresenceTabIdRef.current,
+        sheetId: activeSheetId,
+        selectedCell,
+        selectionEnd,
+        editingCell: editingCell || undefined,
+        updatedAt: Date.now(),
+      }),
+      [user, resolvedAccent, activeSheetId, selectedCell, selectionEnd, editingCell]
+    );
+    const localPresenceRef = useRef<CollaboratorPresence>(localPresenceSnapshot);
+    localPresenceRef.current = localPresenceSnapshot;
+
+    useEffect(() => {
+      onPresenceChangeRef.current?.(localPresenceSnapshot);
+      if (persistKey && enableMultiTabSync) {
+        broadcastTabPresence(persistKey, localPresenceSnapshot);
+      }
+    }, [localPresenceSnapshot, persistKey, enableMultiTabSync]);
+
+    const { collaboratorsByCell, collaboratorsBySheet } = useMemo(() => {
+      const byCell: Record<string, CollaboratorPresence[]> = {};
+      const bySheet: Record<string, CollaboratorPresence[]> = {};
+      const seenKey = new Set<string>();
+      const all = [...(collaborators || []), ...Object.values(tabPresences)];
+      const now = Date.now();
+      for (const c of all) {
+        if (!c || !c.user) continue;
+        if (c.tabId && c.tabId === localPresenceTabIdRef.current) continue;
+        if (!c.tabId && user?.id && c.user.id === user.id) continue;
+        if (c.updatedAt && now - c.updatedAt > 60000) continue;
+        const dedup = c.tabId || c.user.id;
+        if (seenKey.has(dedup)) continue;
+        seenKey.add(dedup);
+        const sId = c.sheetId || activeSheetId;
+        if (!bySheet[sId]) bySheet[sId] = [];
+        bySheet[sId].push(c);
+        if (sId === activeSheetId && c.selectedCell) {
+          if (!byCell[c.selectedCell]) byCell[c.selectedCell] = [];
+          byCell[c.selectedCell].push(c);
+        }
+      }
+      return { collaboratorsByCell: byCell, collaboratorsBySheet: bySheet };
+    }, [collaborators, tabPresences, activeSheetId, user?.id]);
+
+    useEffect(() => {
+      rowHeaderScrollRef.current?.scrollTo({ y: scrollYRef.current, animated: false });
+    }, [zoom, activeSheetId]);
     const editingParsed = useMemo(
       () => (editingCell ? parseCellId(editingCell) : null),
       [editingCell]
@@ -1921,87 +2314,192 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
     const pushUndoSnapshot = useCallback(
       (sheetId: string, snapshot: HistorySnapshot) => {
-        setUndoMap((prev) => {
-          const stack = prev[sheetId] || [];
-          return {
-            ...prev,
-            [sheetId]: [
-              ...stack.slice(-49),
-              {
-                data: { ...snapshot.data },
-                formats: { ...snapshot.formats },
-                colWidths: snapshot.colWidths ? { ...snapshot.colWidths } : undefined,
-                rowHeights: snapshot.rowHeights ? { ...snapshot.rowHeights } : undefined,
-              },
-            ],
-          };
-        });
-        setRedoMap((prev) => ({ ...prev, [sheetId]: [] }));
+        const curUndo = undoMapRef.current;
+        const stack = curUndo[sheetId] || [];
+        const nextUndo = {
+          ...curUndo,
+          [sheetId]: [
+            ...stack.slice(-49),
+            {
+              data: { ...snapshot.data },
+              formats: { ...snapshot.formats },
+              colWidths: snapshot.colWidths ? { ...snapshot.colWidths } : undefined,
+              rowHeights: snapshot.rowHeights ? { ...snapshot.rowHeights } : undefined,
+            },
+          ],
+        };
+        const nextRedo = { ...redoMapRef.current, [sheetId]: [] };
+        undoMapRef.current = nextUndo;
+        redoMapRef.current = nextRedo;
+        setUndoMap(nextUndo);
+        setRedoMap(nextRedo);
       },
       []
     );
 
-    const updateActiveSheet = useCallback(
-      (updater: (sheet: SheetData) => SheetData, recordUndo = false) => {
-        setSheets((prevSheets) =>
-          prevSheets.map((s) => {
-            if (s.id !== activeSheetId) return s;
-            if (recordUndo) {
-              pushUndoSnapshot(s.id, {
-                data: s.data,
-                formats: s.formats,
-                colWidths: s.colWidths,
-                rowHeights: s.rowHeights,
+    const emitLocalOperation = useCallback((opWithoutBase: Record<string, any>) => {
+      if (applyingRemoteRef.current || !onOperationRef.current) return;
+      const op = {
+        ...opWithoutBase,
+        actorId: user?.id || localPresenceTabIdRef.current,
+        timestamp: Date.now(),
+      } as unknown as WorkbookOperation;
+      onOperationRef.current(op);
+    }, [user?.id]);
+
+    const commitSheetsSync = useCallback(
+      (
+        nextSheets: SheetData[],
+        nextActiveId?: string,
+        opts: { isRemote?: boolean; skipPersist?: boolean } = {}
+      ) => {
+        const safeSheets = nextSheets.length > 0 ? nextSheets : sheetsRef.current;
+        let resolvedActiveId = nextActiveId ?? activeSheetIdRef.current;
+        if (!safeSheets.some((s) => s.id === resolvedActiveId)) {
+          resolvedActiveId = safeSheets[0].id;
+        }
+        sheetsRef.current = safeSheets;
+        activeSheetIdRef.current = resolvedActiveId;
+        if (!opts.isRemote && !opts.skipPersist) {
+          hasLocalEditRef.current = true;
+          pendingSaveRef.current = true;
+        }
+        setSheets(safeSheets);
+        setActiveSheetId(resolvedActiveId);
+      },
+      []
+    );
+
+    const updateSheetById = useCallback(
+      (sheetId: string, updater: (sheet: SheetData) => SheetData, recordUndo = false) => {
+        const curSheets = sheetsRef.current;
+        const target = curSheets.find((s) => s.id === sheetId);
+        if (!target) return;
+        if (recordUndo) {
+          pushUndoSnapshot(target.id, {
+            data: target.data,
+            formats: target.formats,
+            colWidths: target.colWidths,
+            rowHeights: target.rowHeights,
+          });
+        }
+        const next = updater(target);
+        if (next === target) return;
+        const nextSheets = curSheets.map((s) => (s.id === sheetId ? next : s));
+        const contentMutated =
+          next.data !== target.data ||
+          next.formats !== target.formats ||
+          next.colWidths !== target.colWidths ||
+          next.rowHeights !== target.rowHeights ||
+          next.rowCount !== target.rowCount ||
+          next.colCount !== target.colCount ||
+          next.name !== target.name ||
+          next.tabColor !== target.tabColor;
+
+        commitSheetsSync(nextSheets, undefined, { skipPersist: !contentMutated });
+
+        if (next.data !== target.data || next.formats !== target.formats) {
+          onChangeRef.current?.(next.data, next);
+          if (!applyingRemoteRef.current && onOperationRef.current) {
+            const changedCells: Record<string, string | null> = {};
+            const changedFormats: Record<string, CellFormat | null> = {};
+            const allDataKeys = new Set([...Object.keys(target.data), ...Object.keys(next.data)]);
+            for (const k of allDataKeys) {
+              if ((target.data[k] || '') !== (next.data[k] || '')) {
+                changedCells[k] = next.data[k] ?? null;
+              }
+            }
+            const allFmtKeys = new Set([...Object.keys(target.formats), ...Object.keys(next.formats)]);
+            for (const k of allFmtKeys) {
+              if (target.formats[k] !== next.formats[k]) {
+                changedFormats[k] = next.formats[k] ?? null;
+              }
+            }
+            if (Object.keys(changedCells).length > 0 || Object.keys(changedFormats).length > 0) {
+              emitLocalOperation({
+                type: 'set_cells',
+                sheetId: next.id,
+                cells: changedCells,
+                formats: Object.keys(changedFormats).length > 0 ? changedFormats : undefined,
               });
             }
-            const next = updater(s);
-            if (onChange && (next.data !== s.data || next.formats !== s.formats)) {
-              onChange(next.data, next);
-            }
-            return next;
-          })
-        );
+          }
+        }
       },
-      [activeSheetId, onChange, pushUndoSnapshot]
+      [commitSheetsSync, emitLocalOperation, pushUndoSnapshot]
+    );
+
+    const updateActiveSheet = useCallback(
+      (updater: (sheet: SheetData) => SheetData, recordUndo = false) => {
+        const curId = activeSheetIdRef.current;
+        const target = sheetsRef.current.find((s) => s.id === curId) || sheetsRef.current[0];
+        if (!target) return;
+        updateSheetById(target.id, updater, recordUndo);
+      },
+      [updateSheetById]
     );
 
     const setCellValueDirect = useCallback(
       (cellId: string, val: string, withUndo = true) => {
-        if (readOnly) return;
+        if (readOnlyRef.current) return;
         updateActiveSheet((s) => {
           const existing = s.data[cellId] || '';
           if (existing === val) return s;
           const nextData = { ...s.data };
-          if (val === '') {
-            delete nextData[cellId];
-          } else {
-            nextData[cellId] = val;
-          }
+          if (val === '') delete nextData[cellId];
+          else nextData[cellId] = val;
           return { ...s, data: nextData };
         }, withUndo);
       },
-      [readOnly, updateActiveSheet]
+      [updateActiveSheet]
     );
 
     const commitPendingEdits = useCallback(() => {
-      if (editingCell) {
+      const origin = formulaPointRef.current;
+      formulaPointRef.current = null;
+      if (editingCellRef.current) {
+        const targetCell = origin?.targetCellId || editingCellRef.current;
+        const targetSheetId = origin?.originSheetId || activeSheetIdRef.current;
         const val = inlineTextRef.current;
-        if ((data[editingCell] || '') !== val) {
-          setCellValueDirect(editingCell, val, true);
+        const targetSheet = sheetsRef.current.find((s) => s.id === targetSheetId);
+        if (targetSheet && (targetSheet.data[targetCell] || '') !== val && !readOnlyRef.current) {
+          updateSheetById(
+            targetSheetId,
+            (s) => {
+              const nextData = { ...s.data };
+              if (val === '') delete nextData[targetCell];
+              else nextData[targetCell] = val;
+              return { ...s, data: nextData };
+            },
+            true
+          );
         }
+        editingCellRef.current = null;
         setEditingCell(null);
         inlineTextRef.current = '';
         setInlineText('');
       }
       if (formulaDraftRef.current !== null) {
+        const targetSheetId = origin?.originSheetId || activeSheetIdRef.current;
+        const targetSheet = sheetsRef.current.find((s) => s.id === targetSheetId);
+        const targetCell = origin?.targetCellId || targetSheet?.selectedCell || selectedCell;
         const val = formulaDraftRef.current;
-        if ((data[selectedCell] || '') !== val) {
-          setCellValueDirect(selectedCell, val, true);
+        if (targetSheet && (targetSheet.data[targetCell] || '') !== val && !readOnlyRef.current) {
+          updateSheetById(
+            targetSheetId,
+            (s) => {
+              const nextData = { ...s.data };
+              if (val === '') delete nextData[targetCell];
+              else nextData[targetCell] = val;
+              return { ...s, data: nextData };
+            },
+            true
+          );
         }
         formulaDraftRef.current = null;
         setFormulaDraft(null);
       }
-    }, [editingCell, data, selectedCell, setCellValueDirect]);
+    }, [selectedCell, updateSheetById]);
 
     const scrollToCellIfNeeded = useCallback(
       (cellId: string) => {
@@ -2017,7 +2515,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         const viewH = Math.max(40, gridSize.height - scaledCellHeight);
 
         if (targetTop < curY || targetBottom > curY + viewH) {
-          const nextY = targetTop < curY ? targetTop : Math.max(0, targetBottom - viewH + rowH);
+          const nextY = targetTop < curY ? targetTop : Math.max(0, targetBottom - viewH);
           scrollYRef.current = nextY;
           flatListRef.current?.scrollToOffset({ offset: nextY, animated: false });
           rowHeaderScrollRef.current?.scrollTo({ y: nextY, animated: false });
@@ -2036,7 +2534,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         const viewW = gridSize.width;
 
         if (targetLeft < curX || targetRight > curX + viewW) {
-          const nextX = targetLeft < curX ? targetLeft : Math.max(0, targetRight - viewW + colW);
+          const nextX = targetLeft < curX ? targetLeft : Math.max(0, targetRight - viewW);
           scrollXRef.current = nextX;
           horizontalScrollRef.current?.scrollTo({ x: nextX, animated: false });
 
@@ -2079,76 +2577,72 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     );
 
     const handleUndo = useCallback(() => {
+      if (readOnlyRef.current) return;
       commitPendingEdits();
-      const stack = undoMap[activeSheetId] || [];
-      if (stack.length === 0) return;
+      const sheetId = activeSheetIdRef.current;
+      const curSheet = sheetsRef.current.find((s) => s.id === sheetId);
+      const stack = undoMapRef.current[sheetId] || [];
+      if (!curSheet || stack.length === 0) return;
       const previous = stack[stack.length - 1];
-      setUndoMap((prev) => ({ ...prev, [activeSheetId]: stack.slice(0, -1) }));
-      setRedoMap((prev) => ({
-        ...prev,
-        [activeSheetId]: [
-          ...(prev[activeSheetId] || []),
+      const nextUndo = { ...undoMapRef.current, [sheetId]: stack.slice(0, -1) };
+      const nextRedo = {
+        ...redoMapRef.current,
+        [sheetId]: [
+          ...(redoMapRef.current[sheetId] || []),
           {
-            data: { ...data },
-            formats: { ...formats },
-            colWidths: activeSheet.colWidths ? { ...activeSheet.colWidths } : undefined,
-            rowHeights: activeSheet.rowHeights ? { ...activeSheet.rowHeights } : undefined,
+            data: { ...curSheet.data },
+            formats: { ...curSheet.formats },
+            colWidths: curSheet.colWidths ? { ...curSheet.colWidths } : undefined,
+            rowHeights: curSheet.rowHeights ? { ...curSheet.rowHeights } : undefined,
           },
         ],
-      }));
-      updateActiveSheet((s) => ({
+      };
+      undoMapRef.current = nextUndo;
+      redoMapRef.current = nextRedo;
+      setUndoMap(nextUndo);
+      setRedoMap(nextRedo);
+      updateSheetById(sheetId, (s) => ({
         ...s,
         data: previous.data,
         formats: previous.formats,
         colWidths: previous.colWidths,
         rowHeights: previous.rowHeights,
       }));
-    }, [
-      commitPendingEdits,
-      undoMap,
-      activeSheetId,
-      data,
-      formats,
-      activeSheet.colWidths,
-      activeSheet.rowHeights,
-      updateActiveSheet,
-    ]);
+    }, [commitPendingEdits, updateSheetById]);
 
     const handleRedo = useCallback(() => {
+      if (readOnlyRef.current) return;
       commitPendingEdits();
-      const stack = redoMap[activeSheetId] || [];
-      if (stack.length === 0) return;
+      const sheetId = activeSheetIdRef.current;
+      const curSheet = sheetsRef.current.find((s) => s.id === sheetId);
+      const stack = redoMapRef.current[sheetId] || [];
+      if (!curSheet || stack.length === 0) return;
       const next = stack[stack.length - 1];
-      setRedoMap((prev) => ({ ...prev, [activeSheetId]: stack.slice(0, -1) }));
-      setUndoMap((prev) => ({
-        ...prev,
-        [activeSheetId]: [
-          ...(prev[activeSheetId] || []),
+      const nextRedo = { ...redoMapRef.current, [sheetId]: stack.slice(0, -1) };
+      const nextUndo = {
+        ...undoMapRef.current,
+        [sheetId]: [
+          ...(undoMapRef.current[sheetId] || []),
           {
-            data: { ...data },
-            formats: { ...formats },
-            colWidths: activeSheet.colWidths ? { ...activeSheet.colWidths } : undefined,
-            rowHeights: activeSheet.rowHeights ? { ...activeSheet.rowHeights } : undefined,
+            data: { ...curSheet.data },
+            formats: { ...curSheet.formats },
+            colWidths: curSheet.colWidths ? { ...curSheet.colWidths } : undefined,
+            rowHeights: curSheet.rowHeights ? { ...curSheet.rowHeights } : undefined,
           },
         ],
-      }));
-      updateActiveSheet((s) => ({
+      };
+      undoMapRef.current = nextUndo;
+      redoMapRef.current = nextRedo;
+      setUndoMap(nextUndo);
+      setRedoMap(nextRedo);
+      updateSheetById(sheetId, (s) => ({
         ...s,
         data: next.data,
         formats: next.formats,
         colWidths: next.colWidths,
         rowHeights: next.rowHeights,
       }));
-    }, [
-      commitPendingEdits,
-      redoMap,
-      activeSheetId,
-      data,
-      formats,
-      activeSheet.colWidths,
-      activeSheet.rowHeights,
-      updateActiveSheet,
-    ]);
+    }, [commitPendingEdits, updateSheetById]);
 
     // --- Add Rows & Columns ---
 
@@ -2434,13 +2928,21 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     );
 
     const applyPastedGrid = useCallback(
-      (rawGrid: string[][], fmtGrid: (CellFormat | undefined)[][] | null, valuesOnly: boolean) => {
+      (
+        rawGrid: string[][],
+        fmtGrid: (CellFormat | undefined)[][] | null,
+        valuesOnly: boolean,
+        sourceOrigin?: { colIndex: number; row: number } | null
+      ) => {
         if (readOnly) return;
         commitPendingEdits();
         const anchor = selectedParsed || { colIndex: 0, row: 1 };
         const pRows = rawGrid.length;
         const pCols = rawGrid.reduce((m, r) => Math.max(m, r.length), 0);
         if (pRows === 0 || pCols === 0) return;
+
+        const dCol = sourceOrigin ? anchor.colIndex - sourceOrigin.colIndex : 0;
+        const dRow = sourceOrigin ? anchor.row - sourceOrigin.row : 0;
 
         updateActiveSheet((s) => {
           const nextData = { ...s.data };
@@ -2451,7 +2953,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           for (let rOff = 0; rOff < pRows; rOff++) {
             for (let cOff = 0; cOff < rawGrid[rOff].length; cOff++) {
               const targetId = `${colIndexToLetter(anchor.colIndex + cOff)}${anchor.row + rOff}`;
-              const val = rawGrid[rOff][cOff] ?? '';
+              let val = rawGrid[rOff][cOff] ?? '';
+              if (!valuesOnly && sourceOrigin && val.startsWith('=') && (dCol !== 0 || dRow !== 0)) {
+                val = shiftFormulaByOffset(val, dCol, dRow, true);
+              }
               if (val === '') {
                 delete nextData[targetId];
               } else {
@@ -2483,10 +2988,15 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         if (readOnly) return;
         const internal = clipboardRef.current;
         if (internal) {
+          const srcOrigin =
+            !internal.isCut && internal.sourceBounds
+              ? { colIndex: internal.sourceBounds.minCol, row: internal.sourceBounds.minRow }
+              : null;
           applyPastedGrid(
             valuesOnly ? internal.computedValues : internal.rawValues,
             valuesOnly ? null : internal.formats,
-            valuesOnly
+            valuesOnly,
+            srcOrigin
           );
           if (internal.isCut) {
             clipboardRef.current = null;
@@ -2521,7 +3031,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             destCol,
             destRow,
             s.rowCount ?? rows,
-            s.colCount ?? defaultColCount
+            s.colCount ?? defaultColCount,
+            s.name
           );
           return {
             ...s,
@@ -2551,7 +3062,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             startRow,
             count,
             destRow,
-            s.rowHeights
+            s.rowHeights,
+            s.name
           );
           const lastCol = colIndexToLetter(totalC - 1);
           const newEndRow = res.newStartRow + count - 1;
@@ -2582,7 +3094,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             startCol,
             count,
             destCol,
-            s.colWidths
+            s.colWidths,
+            s.name
           );
           const startL = colIndexToLetter(res.newStartCol);
           const endL = colIndexToLetter(res.newStartCol + count - 1);
@@ -2738,31 +3251,76 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       ]
     );
 
-    // --- Row / Col Insert, Delete, Clear, Sort, Stats ---
+    // --- Fill Handle Autofill & Row / Col Insert, Delete, Clear, Sort, Stats ---
+
+    const commitAutofillRange = useCallback(
+      (sourceBounds: RangeBounds, targetBounds: RangeBounds) => {
+        if (readOnlyRef.current) return;
+        commitPendingEdits();
+        updateActiveSheet((s) => {
+          const res = computeAutofillGrid(s.data, s.formats, sourceBounds, targetBounds);
+          const startId = `${colIndexToLetter(targetBounds.minCol)}${targetBounds.minRow}`;
+          const endId = `${colIndexToLetter(targetBounds.maxCol)}${targetBounds.maxRow}`;
+          return {
+            ...s,
+            data: res.data,
+            formats: res.formats,
+            rowCount: Math.max(s.rowCount ?? rows, targetBounds.maxRow),
+            colCount: Math.max(s.colCount ?? defaultColCount, targetBounds.maxCol + 1),
+            selectedCell: startId,
+            selectionEnd: startId === endId ? undefined : endId,
+          };
+        }, true);
+      },
+      [commitPendingEdits, updateActiveSheet, rows, defaultColCount]
+    );
+
+    const applyCrossSheetRefShift = useCallback(
+      (mutatedSheetId: string, axis: 'row' | 'col', atIndex: number, delta: number) => {
+        const curSheets = sheetsRef.current;
+        if (curSheets.length <= 1 || delta === 0) return;
+        const mutated = curSheets.find((s) => s.id === mutatedSheetId);
+        if (!mutated) return;
+        const shifted = shiftFormulaReferencesInWorkbook(curSheets, mutatedSheetId, axis, atIndex, delta);
+        const nextSheets = shifted.map((s) =>
+          s.id === mutatedSheetId ? curSheets.find((c) => c.id === mutatedSheetId) || s : s
+        );
+        if (nextSheets.some((s, idx) => s !== curSheets[idx])) {
+          commitSheetsSync(nextSheets);
+        }
+      },
+      [commitSheetsSync]
+    );
 
     const handleInsertRowsAt = useCallback(
       (atRow1Based: number, count: number) => {
         if (readOnly) return;
         commitPendingEdits();
+        const targetId = activeSheetIdRef.current;
+        const n = Math.max(1, Math.floor(count));
         updateActiveSheet((s) => {
           const res = insertRowsInGrid(
             s.data,
             s.formats,
             s.rowCount ?? rows,
             atRow1Based,
-            count,
-            s.rowHeights
+            n,
+            s.rowHeights,
+            s.name
           );
           return { ...s, ...res };
         }, true);
+        applyCrossSheetRefShift(targetId, 'row', atRow1Based, n);
       },
-      [readOnly, commitPendingEdits, updateActiveSheet, rows]
+      [readOnly, commitPendingEdits, updateActiveSheet, rows, applyCrossSheetRefShift]
     );
 
     const handleDeleteRowsRange = useCallback(
       (startRow1Based: number, count: number) => {
         if (readOnly) return;
         commitPendingEdits();
+        const targetId = activeSheetIdRef.current;
+        let actualDelta = 0;
         updateActiveSheet((s) => {
           const totalR = s.rowCount ?? rows;
           if (totalR <= 1) return s;
@@ -2772,8 +3330,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             totalR,
             startRow1Based,
             count,
-            s.rowHeights
+            s.rowHeights,
+            s.name
           );
+          actualDelta = res.rowCount - totalR;
           const safeRow = Math.min(startRow1Based, res.rowCount);
           const col = selectedParsed?.col || 'A';
           return {
@@ -2783,33 +3343,40 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             selectionEnd: undefined,
           };
         }, true);
+        if (actualDelta < 0) applyCrossSheetRefShift(targetId, 'row', startRow1Based, actualDelta);
       },
-      [readOnly, commitPendingEdits, updateActiveSheet, rows, selectedParsed]
+      [readOnly, commitPendingEdits, updateActiveSheet, rows, selectedParsed, applyCrossSheetRefShift]
     );
 
     const handleInsertColsAt = useCallback(
       (atCol0Based: number, count: number) => {
         if (readOnly) return;
         commitPendingEdits();
+        const targetId = activeSheetIdRef.current;
+        const n = Math.max(1, Math.floor(count));
         updateActiveSheet((s) => {
           const res = insertColsInGrid(
             s.data,
             s.formats,
             s.colCount ?? defaultColCount,
             atCol0Based,
-            count,
-            s.colWidths
+            n,
+            s.colWidths,
+            s.name
           );
           return { ...s, ...res };
         }, true);
+        applyCrossSheetRefShift(targetId, 'col', atCol0Based, n);
       },
-      [readOnly, commitPendingEdits, updateActiveSheet, defaultColCount]
+      [readOnly, commitPendingEdits, updateActiveSheet, defaultColCount, applyCrossSheetRefShift]
     );
 
     const handleDeleteColsRange = useCallback(
       (startCol0Based: number, count: number) => {
         if (readOnly) return;
         commitPendingEdits();
+        const targetId = activeSheetIdRef.current;
+        let actualDelta = 0;
         updateActiveSheet((s) => {
           const totalC = s.colCount ?? defaultColCount;
           if (totalC <= 1) return s;
@@ -2819,8 +3386,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             totalC,
             startCol0Based,
             count,
-            s.colWidths
+            s.colWidths,
+            s.name
           );
+          actualDelta = res.colCount - totalC;
           const safeCol = colIndexToLetter(Math.min(startCol0Based, res.colCount - 1));
           const row = selectedParsed?.row || 1;
           return {
@@ -2830,8 +3399,9 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             selectionEnd: undefined,
           };
         }, true);
+        if (actualDelta < 0) applyCrossSheetRefShift(targetId, 'col', startCol0Based, actualDelta);
       },
-      [readOnly, commitPendingEdits, updateActiveSheet, defaultColCount, selectedParsed]
+      [readOnly, commitPendingEdits, updateActiveSheet, defaultColCount, selectedParsed, applyCrossSheetRefShift]
     );
 
     const handleClearSelectedCells = useCallback(() => {
@@ -2850,7 +3420,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         if (readOnly) return;
         commitPendingEdits();
         updateActiveSheet((s) => {
-          const sorted = sortSheetByColumn(s.data, s.formats, col0Based, direction, computedValues);
+          const sorted = sortSheetByColumn(s.data, s.formats, col0Based, direction, computedValues, {
+            rowHeights: s.rowHeights,
+            sheetName: s.name,
+          });
           return { ...s, ...sorted };
         }, true);
       },
@@ -2887,6 +3460,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       setCellValueDirect,
       updateActiveSheet,
       focusGridContainer,
+      commitAutofillRange,
       commitCellRangeMove,
       commitRowBlockMove,
       commitColBlockMove,
@@ -2913,6 +3487,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       setCellValueDirect,
       updateActiveSheet,
       focusGridContainer,
+      commitAutofillRange,
       commitCellRangeMove,
       commitRowBlockMove,
       commitColBlockMove,
@@ -2920,11 +3495,118 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       setRowHeightsBase,
     };
 
+    const tryUpdateFormulaPointRef = useCallback((startCellId: string, endCellId?: string): boolean => {
+      const origin = formulaPointRef.current;
+      const isInline = Boolean(editingCellRef.current);
+      const curText = isInline ? inlineTextRef.current : (formulaDraftRef.current ?? '');
+      if (!curText.startsWith('=')) return false;
+
+      if (!origin) {
+        // Only engage formula pointing if formula ends right after an operator or '(' or ',' or ';'
+        if (!/[=(,;:+\-*/^&<>]\s*$/.test(curText)) return false;
+      }
+
+      const curActiveSheet =
+        sheetsRef.current.find((s) => s.id === activeSheetIdRef.current) || sheetsRef.current[0];
+      const baseOrigin = origin || {
+        originSheetId: curActiveSheet.id,
+        originSheetName: curActiveSheet.name,
+        targetCellId: editingCellRef.current || curActiveSheet.selectedCell || 'A1',
+        baseFormula: curText,
+        viaFormulaBar: !isInline,
+        lastInsertedLen: 0,
+      };
+      if (
+        !origin &&
+        baseOrigin.originSheetId === curActiveSheet.id &&
+        startCellId === baseOrigin.targetCellId &&
+        (!endCellId || endCellId === startCellId)
+      ) {
+        return false;
+      }
+
+      const prefix =
+        curActiveSheet.id !== baseOrigin.originSheetId ? formatSheetPrefix(curActiveSheet.name) : '';
+      const refStr =
+        endCellId && endCellId !== startCellId
+          ? `${prefix}${formatSelectionLabel(startCellId, endCellId)}`
+          : `${prefix}${startCellId}`;
+      const nextText = baseOrigin.baseFormula + refStr;
+      formulaPointRef.current = { ...baseOrigin, lastInsertedLen: refStr.length };
+
+      if (baseOrigin.viaFormulaBar) {
+        formulaDraftRef.current = nextText;
+        setFormulaDraft(nextText);
+      } else {
+        inlineTextRef.current = nextText;
+        setInlineText(nextText);
+      }
+      return true;
+    }, []);
+
+    const computeAutofillTargetBounds = useCallback(
+      (src: RangeBounds, hoverCol: number, hoverRow: number): RangeBounds => {
+        const dDown = Math.max(0, hoverRow - src.maxRow);
+        const dUp = Math.max(0, src.minRow - hoverRow);
+        const dRight = Math.max(0, hoverCol - src.maxCol);
+        const dLeft = Math.max(0, src.minCol - hoverCol);
+        const maxV = Math.max(dDown, dUp);
+        const maxH = Math.max(dRight, dLeft);
+        if (maxV === 0 && maxH === 0) return { ...src };
+        if (maxV >= maxH) {
+          return {
+            minCol: src.minCol,
+            maxCol: src.maxCol,
+            minRow: dUp >= dDown ? Math.max(1, hoverRow) : src.minRow,
+            maxRow: dUp >= dDown ? src.maxRow : hoverRow,
+          };
+        }
+        return {
+          minCol: dLeft >= dRight ? Math.max(0, hoverCol) : src.minCol,
+          maxCol: dLeft >= dRight ? src.maxCol : hoverCol,
+          minRow: src.minRow,
+          maxRow: src.maxRow,
+        };
+      },
+      []
+    );
+
+    const handleStartFillHandle = useCallback((_cellId: string) => {
+      const st = stateRef.current;
+      if (st.readOnly || st.editingCell) return;
+      const b =
+        st.selectionBounds ||
+        (() => {
+          const p = parseCellId(st.selectedCell);
+          return p ? { minCol: p.colIndex, maxCol: p.colIndex, minRow: p.row, maxRow: p.row } : null;
+        })();
+      if (!b) return;
+      setContextMenu(null);
+      moveDragRef.current = {
+        kind: 'autofill',
+        sourceBounds: b,
+        targetBounds: b,
+      };
+      setAutofillPreviewBounds(b);
+      suppressNextPressRef.current = true;
+      st.focusGridContainer();
+    }, []);
+
     const handleCellMouseDown = useCallback(
-      (cellId: string, shiftKey: boolean, startMove: boolean) => {
+      (cellId: string, shiftKey: boolean, startMove: boolean, clickCount = 1) => {
         const st = stateRef.current;
         setContextMenu(null);
         if (st.activePopover !== 'none') setActivePopover('none');
+
+        // Excel formula pointing on click or shift-range while typing =SUM(
+        if (!startMove && tryUpdateFormulaPointRef(cellId)) {
+          dragAnchorRef.current = cellId;
+          isDraggingRef.current = true;
+          dragMovedRef.current = false;
+          lastDragHoverRef.current = cellId;
+          suppressNextPressRef.current = true;
+          return;
+        }
 
         if (st.editingCell && st.editingCell !== cellId) {
           st.commitPendingEdits();
@@ -2972,28 +3654,46 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
         const now = Date.now();
         const isDoubleTap =
-          lastTapRef.current.cellId === cellId && now - lastTapRef.current.time < 420;
-        const alreadySingleSelected = st.selectedCell === cellId && !st.selectionEnd;
+          clickCount >= 2 ||
+          (lastTapRef.current.cellId === cellId && now - lastTapRef.current.time < 420);
 
         dragAnchorRef.current = cellId;
         isDraggingRef.current = true;
         dragMovedRef.current = false;
         lastDragHoverRef.current = cellId;
+        lastTapRef.current = { cellId, time: now };
 
-        if (!alreadySingleSelected && !isDoubleTap) {
-          lastTapRef.current = { cellId, time: now };
-          st.selectCellTarget(cellId, false, false);
+        if (isDoubleTap && !st.readOnly) {
+          const val = st.data[cellId] || '';
+          inlineTextRef.current = val;
+          setInlineText(val);
+          editingCellRef.current = cellId;
+          setEditingCell(cellId);
           suppressNextPressRef.current = true;
-          setTimeout(() => {
-            suppressNextPressRef.current = false;
-          }, 60);
+          return;
         }
+
+        st.selectCellTarget(cellId, false, false);
+        suppressNextPressRef.current = true;
         st.focusGridContainer();
       },
-      []
+      [tryUpdateFormulaPointRef]
     );
 
     const handleCellMouseEnter = useCallback((cellId: string) => {
+      if (moveDragRef.current && moveDragRef.current.kind === 'autofill') {
+        const parsed = parseCellId(cellId);
+        if (!parsed) return;
+        const drag = moveDragRef.current;
+        const nextTarget = computeAutofillTargetBounds(
+          drag.sourceBounds,
+          parsed.colIndex,
+          parsed.row
+        );
+        drag.targetBounds = nextTarget;
+        setAutofillPreviewBounds(nextTarget);
+        return;
+      }
       if (moveDragRef.current && moveDragRef.current.kind === 'cell') {
         const parsed = parseCellId(cellId);
         if (!parsed) return;
@@ -3020,12 +3720,15 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       lastDragHoverRef.current = cellId;
       dragMovedRef.current = true;
       const anchor = dragAnchorRef.current;
+      if (tryUpdateFormulaPointRef(anchor, cellId)) {
+        return;
+      }
       stateRef.current.updateActiveSheet((s) => ({
         ...s,
         selectedCell: anchor,
         selectionEnd: cellId === anchor ? undefined : cellId,
       }));
-    }, []);
+    }, [computeAutofillTargetBounds, tryUpdateFormulaPointRef]);
 
     const handleCellTouchHoldStart = useCallback((cellId: string) => {
       if (isDraggingRef.current) return;
@@ -3058,6 +3761,25 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     }, []);
 
     const handleGridTouchMove = useCallback((e: any) => {
+      if (moveDragRef.current && moveDragRef.current.kind === 'autofill') {
+        const touch = e?.nativeEvent?.touches?.[0] || e?.nativeEvent;
+        if (!touch) return;
+        const px = Platform.OS === 'web' ? (touch.clientX ?? touch.pageX) : touch.pageX;
+        const py = Platform.OS === 'web' ? (touch.clientY ?? touch.pageY) : touch.pageY;
+        if (typeof px !== 'number' || typeof py !== 'number') return;
+        const origin = gridPaneOriginRef.current;
+        const cellH = scaledCellHeightRef.current || 36;
+        const st = stateRef.current;
+        const relX = px - origin.x + scrollXRef.current;
+        const relY = py - (origin.y + cellH) + scrollYRef.current;
+        const colIdx = findOffsetIndex(st.colOffsets, relX);
+        const rowNum = findOffsetIndex(st.rowOffsets, relY) + 1;
+        const drag = moveDragRef.current;
+        const nextTarget = computeAutofillTargetBounds(drag.sourceBounds, colIdx, rowNum);
+        drag.targetBounds = nextTarget;
+        setAutofillPreviewBounds(nextTarget);
+        return;
+      }
       if (!touchSelectingRef.current || !touchAnchorRef.current) return;
       const touch = e?.nativeEvent?.touches?.[0] || e?.nativeEvent;
       if (!touch) return;
@@ -3207,6 +3929,20 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     }, []);
 
     const handleGridTouchEnd = useCallback(() => {
+      if (moveDragRef.current && moveDragRef.current.kind === 'autofill') {
+        const drag = moveDragRef.current;
+        moveDragRef.current = null;
+        setAutofillPreviewBounds(null);
+        if (
+          drag.targetBounds.minCol !== drag.sourceBounds.minCol ||
+          drag.targetBounds.maxCol !== drag.sourceBounds.maxCol ||
+          drag.targetBounds.minRow !== drag.sourceBounds.minRow ||
+          drag.targetBounds.maxRow !== drag.sourceBounds.maxRow
+        ) {
+          stateRef.current.commitAutofillRange(drag.sourceBounds, drag.targetBounds);
+        }
+        return;
+      }
       if (!touchSelectingRef.current) return;
       const moved = touchDragMovedRef.current;
       const anchor = touchAnchorRef.current;
@@ -3338,6 +4074,11 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       const st = stateRef.current;
       if (st.activePopover !== 'none') setActivePopover('none');
 
+      if (tryUpdateFormulaPointRef(cellId)) {
+        st.focusGridContainer();
+        return;
+      }
+
       if (st.editingCell && st.editingCell !== cellId) {
         st.commitPendingEdits();
       } else if (formulaDraftRef.current !== null && st.selectedCell !== cellId) {
@@ -3361,6 +4102,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         const val = st.data[cellId] || '';
         inlineTextRef.current = val;
         setInlineText(val);
+        editingCellRef.current = cellId;
         setEditingCell(cellId);
         return;
       }
@@ -3379,6 +4121,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       const current = st.editingCell || st.selectedCell;
 
       if (key === 'Escape') {
+        formulaPointRef.current = null;
+        editingCellRef.current = null;
         setEditingCell(null);
         inlineTextRef.current = '';
         setInlineText('');
@@ -3405,6 +4149,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     }, []);
 
     const handleBlurInline = useCallback(() => {
+      if (formulaPointRef.current) return;
       stateRef.current.commitPendingEdits();
     }, []);
 
@@ -3493,89 +4238,99 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
     // --- Export & Import Engine (CSV, TSV, AOA, Excel XML, Lossless JSON) ---
 
+    const buildLiveComputedContext = useCallback(() => {
+      const liveSheets = sheetsRef.current;
+      const liveActiveId = activeSheetIdRef.current;
+      const liveActive = liveSheets.find((s) => s.id === liveActiveId) || liveSheets[0];
+      const liveSheetsByName: Record<string, CellGrid> = {};
+      for (const s of liveSheets) liveSheetsByName[s.name] = s.data;
+      const computedBySheetId: Record<string, Record<string, string>> = {};
+      for (const s of liveSheets) {
+        if (!enableFormulas) {
+          computedBySheetId[s.id] = s.data;
+        } else if (s.id === activeSheet.id && s.data === activeSheet.data && liveSheets.length === sheets.length) {
+          computedBySheetId[s.id] = computedValues;
+        } else {
+          computedBySheetId[s.id] = computeSheetValues(s.data, liveSheetsByName, s.name);
+        }
+      }
+      return { liveSheets, liveActive, liveActiveId: liveActive.id, computedBySheetId };
+    }, [enableFormulas, activeSheet.id, activeSheet.data, sheets.length, computedValues]);
+
     const generateCSV = useCallback(
-      (options?: ExportDelimitedOptions) =>
-        exportDelimitedCSV(data, computedValues, options),
-      [data, computedValues]
+      (options?: ExportDelimitedOptions) => {
+        const ctx = buildLiveComputedContext();
+        return exportDelimitedCSV(ctx.liveActive.data, ctx.computedBySheetId[ctx.liveActiveId] || {}, options);
+      },
+      [buildLiveComputedContext]
     );
 
     const generateTSV = useCallback(
-      (options?: ExportDelimitedOptions) =>
-        exportDelimitedTSV(data, computedValues, options),
-      [data, computedValues]
+      (options?: ExportDelimitedOptions) => {
+        const ctx = buildLiveComputedContext();
+        return exportDelimitedTSV(ctx.liveActive.data, ctx.computedBySheetId[ctx.liveActiveId] || {}, options);
+      },
+      [buildLiveComputedContext]
     );
 
     const generateAOA = useCallback(
-      (options?: ExportAOAOptions) =>
-        sheetToAOA(data, computedValues, {
+      (options?: ExportAOAOptions) => {
+        const ctx = buildLiveComputedContext();
+        return sheetToAOA(ctx.liveActive.data, ctx.computedBySheetId[ctx.liveActiveId] || {}, {
           ...options,
-          rowCount: currentRows,
-          colCount: currentCols,
-        }),
-      [data, computedValues, currentRows, currentCols]
+          rowCount: ctx.liveActive.rowCount ?? rows,
+          colCount: ctx.liveActive.colCount ?? defaultColCount,
+        });
+      },
+      [buildLiveComputedContext, rows, defaultColCount]
     );
 
     const generateWorkbookSnapshot = useCallback((): WorkbookExportData => {
+      const liveSheets = sheetsRef.current;
+      const liveActive = liveSheets.find((s) => s.id === activeSheetIdRef.current) || liveSheets[0];
       return {
         version: 1,
         app: 'rn-bahi',
         exportedAt: new Date().toISOString(),
-        activeSheetId: activeSheet.id,
-        sheets,
+        activeSheetId: liveActive.id,
+        sheets: liveSheets,
       };
-    }, [sheets, activeSheet.id]);
+    }, []);
 
     const generateJSON = useCallback(
-      (pretty = true) => serializeWorkbookJSON(sheets, activeSheet.id, pretty),
-      [sheets, activeSheet.id]
+      (pretty = true) => {
+        const liveSheets = sheetsRef.current;
+        const liveActive = liveSheets.find((s) => s.id === activeSheetIdRef.current) || liveSheets[0];
+        return serializeWorkbookJSON(liveSheets, liveActive.id, pretty);
+      },
+      []
     );
 
     const generateExcelXML = useCallback(() => {
-      const computedBySheetId: Record<string, Record<string, string>> = {};
-      for (const s of sheets) {
-        if (s.id === activeSheet.id) {
-          computedBySheetId[s.id] = computedValues;
-        } else if (enableFormulas) {
-          computedBySheetId[s.id] = computeSheetValues(s.data, sheetsByName, s.name);
-        } else {
-          computedBySheetId[s.id] = s.data;
-        }
-      }
-      return serializeWorkbookExcelXML(sheets, computedBySheetId);
-    }, [sheets, activeSheet.id, computedValues, enableFormulas, sheetsByName]);
+      const ctx = buildLiveComputedContext();
+      return serializeWorkbookExcelXML(ctx.liveSheets, ctx.computedBySheetId);
+    }, [buildLiveComputedContext]);
 
     const generateXLSX = useCallback(
       (options?: ExportXLSXOptions): Uint8Array => {
-        const computedBySheetId: Record<string, Record<string, string>> = {};
-        for (const s of sheets) {
-          if (s.id === activeSheet.id) {
-            computedBySheetId[s.id] = computedValues;
-          } else if (enableFormulas) {
-            computedBySheetId[s.id] = computeSheetValues(s.data, sheetsByName, s.name);
-          } else {
-            computedBySheetId[s.id] = s.data;
-          }
-        }
-        return serializeWorkbookXLSX(sheets, computedBySheetId, options);
+        const ctx = buildLiveComputedContext();
+        return serializeWorkbookXLSX(ctx.liveSheets, ctx.computedBySheetId, {
+          ...options,
+          activeSheetId: options?.activeSheetId ?? ctx.liveActiveId,
+        });
       },
-      [sheets, activeSheet.id, computedValues, enableFormulas, sheetsByName]
+      [buildLiveComputedContext]
     );
 
     const generatePDF = useCallback(
       (options?: ExportPDFOptions): Uint8Array => {
-        const computedBySheetId: Record<string, Record<string, string>> = {};
-        for (const s of sheets) {
-          if (s.id === activeSheet.id) {
-            computedBySheetId[s.id] = computedValues;
-          } else if (enableFormulas) {
-            computedBySheetId[s.id] = computeSheetValues(s.data, sheetsByName, s.name);
-          } else {
-            computedBySheetId[s.id] = s.data;
-          }
-        }
-        return serializeWorkbookPDF(sheets, computedBySheetId, options);
+        const ctx = buildLiveComputedContext();
+        return serializeWorkbookPDF(ctx.liveSheets, ctx.computedBySheetId, {
+          ...options,
+          activeSheetId: options?.activeSheetId ?? ctx.liveActiveId,
+        });
       },
-      [sheets, activeSheet.id, computedValues, enableFormulas, sheetsByName]
+      [buildLiveComputedContext]
     );
 
     const triggerWebDownload = useCallback(
@@ -3855,34 +4610,52 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         }
 
         if (mode === 'new-sheet' || (mode === 'replace-workbook' && appendWorkbook)) {
-          let createdFirstId = '';
+          const prev = sheetsRef.current;
           const ts = Date.now();
-          setSheets((prev) => {
-            const existingNames = new Set(prev.map((s) => s.name.toLowerCase()));
-            const added: SheetData[] = parsed.sheets.map((imp, idx) => {
-              let baseName = imp.name || `Imported${prev.length + idx + 1}`;
-              let candidate = baseName;
-              let suffix = 2;
-              while (existingNames.has(candidate.toLowerCase())) {
-                candidate = `${baseName} (${suffix++})`;
-              }
-              existingNames.add(candidate.toLowerCase());
-              const id = `sheet-${ts}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
-              if (idx === 0) createdFirstId = id;
-              return {
-                id,
-                name: candidate,
-                data: imp.data || {},
-                formats: imp.formats || {},
-                rowCount: Math.max(rows, imp.rowCount || 1),
-                colCount: Math.max(defaultColCount, imp.colCount || 1),
-                tabColor: imp.tabColor,
-                selectedCell: 'A1',
-              };
-            });
-            if (createdFirstId) setActiveSheetId(createdFirstId);
-            return [...prev, ...added];
+          const existingNames = new Set(prev.map((s) => s.name.toLowerCase()));
+          const renamePairs: Array<{ oldName: string; newName: string }> = [];
+          const added: SheetData[] = parsed.sheets.map((imp, idx) => {
+            const baseName = imp.name || `Imported${prev.length + idx + 1}`;
+            let candidate = baseName;
+            let suffix = 2;
+            while (existingNames.has(candidate.toLowerCase())) {
+              candidate = `${baseName} (${suffix++})`;
+            }
+            existingNames.add(candidate.toLowerCase());
+            if (candidate !== baseName) {
+              renamePairs.push({ oldName: baseName, newName: candidate });
+            }
+            return {
+              id: `sheet-${ts}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+              name: candidate,
+              data: { ...(imp.data || {}) },
+              formats: { ...(imp.formats || {}) },
+              rowCount: Math.max(rows, imp.rowCount || 1),
+              colCount: Math.max(defaultColCount, imp.colCount || 1),
+              colWidths: imp.colWidths ? { ...imp.colWidths } : undefined,
+              rowHeights: imp.rowHeights ? { ...imp.rowHeights } : undefined,
+              tabColor: imp.tabColor,
+              selectedCell: 'A1',
+            };
           });
+          if (renamePairs.length > 0) {
+            for (const s of added) {
+              for (const [k, raw] of Object.entries(s.data)) {
+                if (typeof raw === 'string' && raw.startsWith('=')) {
+                  let updated = raw;
+                  for (const rp of renamePairs) {
+                    updated = renameSheetInFormula(updated, rp.oldName, rp.newName);
+                  }
+                  s.data[k] = updated;
+                }
+              }
+            }
+          }
+          const createdFirstId = added[0]?.id;
+          commitSheetsSync([...prev, ...added], createdFirstId);
+          for (const ns of added) {
+            emitLocalOperation({ type: 'add_sheet', sheet: ns });
+          }
 
           const maxR = Math.max(...parsed.sheets.map((s) => s.rowCount || 1));
           const maxC = Math.max(...parsed.sheets.map((s) => s.colCount || 1));
@@ -3917,10 +4690,16 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               selectedCell: 'A1',
             };
           });
-          setSheets(freshSheets);
-          setActiveSheetId(freshSheets[0].id);
+          undoMapRef.current = {};
+          redoMapRef.current = {};
+          commitSheetsSync(freshSheets, freshSheets[0].id);
           setUndoMap({});
           setRedoMap({});
+          emitLocalOperation({
+            type: 'replace_workbook',
+            sheets: freshSheets,
+            activeSheetId: freshSheets[0].id,
+          });
           onImport?.({
             format: parsed.format,
             sheetCount: freshSheets.length,
@@ -3956,10 +4735,17 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         const matchByName = parsed.activeSheetName
           ? nextSheets.find((s) => s.name === parsed.activeSheetName)
           : undefined;
-        setSheets(nextSheets);
-        setActiveSheetId((matchByName || nextSheets[0]).id);
+        const nextActiveId = (matchByName || nextSheets[0]).id;
+        undoMapRef.current = {};
+        redoMapRef.current = {};
+        commitSheetsSync(nextSheets, nextActiveId);
         setUndoMap({});
         setRedoMap({});
+        emitLocalOperation({
+          type: 'replace_workbook',
+          sheets: nextSheets,
+          activeSheetId: nextActiveId,
+        });
 
         const maxR = Math.max(...nextSheets.map((s) => s.rowCount || 1));
         const maxC = Math.max(...nextSheets.map((s) => s.colCount || 1));
@@ -4184,17 +4970,186 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
     // --- Imperative Ref API ---
 
+    const applyRemoteOperationsImpl = useCallback(
+      (opsInput: WorkbookOperation | WorkbookOperation[]) => {
+        const ops = Array.isArray(opsInput) ? opsInput : [opsInput];
+        if (ops.length === 0) return;
+        applyingRemoteRef.current = true;
+        try {
+          let nextSheets = [...sheetsRef.current];
+          let nextActiveId = activeSheetIdRef.current;
+
+          for (const op of ops) {
+            if (!op) continue;
+            if (op.type === 'set_cells') {
+              nextSheets = nextSheets.map((s) => {
+                if (s.id !== op.sheetId) return s;
+                const nextData = { ...s.data };
+                const nextFormats = { ...s.formats };
+                for (const [cid, val] of Object.entries(op.cells || op.data || {})) {
+                  if (val === null || val === '') delete nextData[cid];
+                  else nextData[cid] = val;
+                }
+                if (op.formats) {
+                  for (const [cid, fmt] of Object.entries(op.formats)) {
+                    if (fmt === null) delete nextFormats[cid];
+                    else nextFormats[cid] = { ...(nextFormats[cid] || {}), ...fmt };
+                  }
+                }
+                return { ...s, data: nextData, formats: nextFormats };
+              });
+            } else if (op.type === 'clear_cells') {
+              nextSheets = nextSheets.map((s) => {
+                if (s.id !== op.sheetId) return s;
+                if (op.clearAll) {
+                  return { ...s, data: {}, formats: op.clearFormats ? {} : s.formats };
+                }
+                const nextData = { ...s.data };
+                const nextFormats = { ...s.formats };
+                for (const cid of op.cellIds || op.cells || []) {
+                  delete nextData[cid];
+                  if (op.clearFormats) delete nextFormats[cid];
+                }
+                return { ...s, data: nextData, formats: nextFormats };
+              });
+            } else if (op.type === 'set_sheet_meta') {
+              const prevSheet = nextSheets.find((s) => s.id === op.sheetId);
+              const oldName = prevSheet?.name;
+              const nextName = op.name ?? op.meta?.name;
+              nextSheets = nextSheets.map((s) => {
+                if (s.id !== op.sheetId) return s;
+                return {
+                  ...s,
+                  ...(op.meta || {}),
+                  ...(op.name !== undefined ? { name: op.name } : {}),
+                  ...(op.tabColor !== undefined ? { tabColor: op.tabColor ?? undefined } : {}),
+                  ...(op.rowCount !== undefined ? { rowCount: op.rowCount } : {}),
+                  ...(op.colCount !== undefined ? { colCount: op.colCount } : {}),
+                  ...(op.colWidths !== undefined ? { colWidths: op.colWidths } : {}),
+                  ...(op.rowHeights !== undefined ? { rowHeights: op.rowHeights } : {}),
+                };
+              });
+              if (nextName !== undefined && oldName && oldName !== nextName) {
+                nextSheets = nextSheets.map((s) => {
+                  const nd: CellGrid = {};
+                  let changed = false;
+                  for (const [k, raw] of Object.entries(s.data)) {
+                    if (typeof raw === 'string' && raw.startsWith('=')) {
+                      const renamed = renameSheetInFormula(raw, oldName, nextName);
+                      if (renamed !== raw) changed = true;
+                      nd[k] = renamed;
+                    } else {
+                      nd[k] = raw;
+                    }
+                  }
+                  return changed ? { ...s, data: nd } : s;
+                });
+              }
+            } else if (op.type === 'add_sheet') {
+              const incomingId =
+                op.sheet?.id ||
+                op.sheetId ||
+                `sheet-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+              if (!nextSheets.some((s) => s.id === incomingId)) {
+                const insertIdx =
+                  typeof op.index === 'number'
+                    ? Math.max(0, Math.min(nextSheets.length, op.index))
+                    : nextSheets.length;
+                const copy = [...nextSheets];
+                const baseSheet = op.sheet;
+                copy.splice(insertIdx, 0, {
+                  id: incomingId,
+                  name: baseSheet?.name || op.name || `Sheet${nextSheets.length + 1}`,
+                  data: { ...(baseSheet?.data || {}) },
+                  formats: { ...(baseSheet?.formats || {}) },
+                  rowCount: baseSheet?.rowCount ?? rows,
+                  colCount: baseSheet?.colCount ?? defaultColCount,
+                  colWidths: baseSheet?.colWidths ? { ...baseSheet.colWidths } : undefined,
+                  rowHeights: baseSheet?.rowHeights ? { ...baseSheet.rowHeights } : undefined,
+                  tabColor: baseSheet?.tabColor ?? op.tabColor,
+                  selectedCell: baseSheet?.selectedCell || 'A1',
+                });
+                nextSheets = copy;
+              }
+            } else if (op.type === 'delete_sheet') {
+              if (nextSheets.length > 1) {
+                const idx = nextSheets.findIndex((s) => s.id === op.sheetId);
+                nextSheets = nextSheets.filter((s) => s.id !== op.sheetId);
+                if (nextActiveId === op.sheetId) {
+                  nextActiveId = (nextSheets[Math.max(0, idx - 1)] || nextSheets[0]).id;
+                }
+              }
+            } else if (op.type === 'reorder_sheets') {
+              const byId = new Map(nextSheets.map((s) => [s.id, s]));
+              const reordered: SheetData[] = [];
+              for (const id of op.sheetIds || []) {
+                const s = byId.get(id);
+                if (s) {
+                  reordered.push(s);
+                  byId.delete(id);
+                }
+              }
+              for (const rem of byId.values()) reordered.push(rem);
+              if (reordered.length > 0) nextSheets = reordered;
+            } else if (op.type === 'replace_workbook' && Array.isArray(op.sheets) && op.sheets.length > 0) {
+              nextSheets = op.sheets.map((s) => ({
+                ...s,
+                data: { ...(s.data || {}) },
+                formats: { ...(s.formats || {}) },
+              }));
+              if (op.activeSheetId && nextSheets.some((s) => s.id === op.activeSheetId)) {
+                nextActiveId = op.activeSheetId;
+              } else if (!nextSheets.some((s) => s.id === nextActiveId)) {
+                nextActiveId = nextSheets[0].id;
+              }
+            }
+          }
+
+          commitSheetsSync(nextSheets, nextActiveId, { isRemote: true, skipPersist: true });
+        } finally {
+          setTimeout(() => {
+            applyingRemoteRef.current = false;
+          }, 0);
+        }
+      },
+      [commitSheetsSync]
+    );
+
     useImperativeHandle(ref, () => ({
-      getCellValue: (cellId: string) => data[cellId] || '',
-      getComputedValue: (cellId: string) =>
-        enableFormulas
-          ? computedValues[cellId] ?? evaluateFormula(data[cellId] || '', data, { sheetsByName })
-          : data[cellId] || '',
+      getCellValue: (cellId: string) => {
+        const cur = sheetsRef.current.find((s) => s.id === activeSheetIdRef.current) || sheetsRef.current[0];
+        return cur?.data[cellId] || '';
+      },
+      getComputedValue: (cellId: string) => {
+        const cur = sheetsRef.current.find((s) => s.id === activeSheetIdRef.current) || sheetsRef.current[0];
+        const map: Record<string, CellGrid> = {};
+        for (const s of sheetsRef.current) map[s.name] = s.data;
+        const d = cur?.data || {};
+        return enableFormulas
+          ? computedValues[cellId] ?? evaluateFormula(d[cellId] || '', d, { sheetsByName: map, currentSheetName: cur?.name })
+          : d[cellId] || '';
+      },
       setCellValue: (cellId: string, val: string) => {
         setCellValueDirect(cellId, val, true);
       },
+      setSheetCellValue: (sheetId: string, cellId: string, val: string) => {
+        if (readOnlyRef.current) return;
+        updateSheetById(
+          sheetId,
+          (s) => {
+            const existing = s.data[cellId] || '';
+            if (existing === val) return s;
+            const nextData = { ...s.data };
+            if (val === '') delete nextData[cellId];
+            else nextData[cellId] = val;
+            return { ...s, data: nextData };
+          },
+          true
+        );
+      },
       getCellFormat: (cellId: string) => formats[cellId] || {},
       setCellFormat: (cellId: string, fmt: Partial<CellFormat>) => {
+        if (readOnlyRef.current) return;
         updateActiveSheet(
           (s) => ({
             ...s,
@@ -4206,33 +5161,42 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           true
         );
       },
-      getData: () => data,
+      getData: () => {
+        const cur = sheetsRef.current.find((s) => s.id === activeSheetIdRef.current) || sheetsRef.current[0];
+        return cur?.data || data;
+      },
       setData: (newData: CellGrid) => {
+        if (readOnlyRef.current) return;
         updateActiveSheet((s) => ({ ...s, data: newData }), true);
       },
       selectCell: (cellId: string) => {
         selectCellTarget(cellId, false, true);
       },
       clear: () => {
+        if (readOnlyRef.current) return;
         updateActiveSheet((s) => ({ ...s, data: {}, formats: {} }), true);
       },
       undo: handleUndo,
       redo: handleRedo,
       addRows: handleAddRows,
       addColumns: handleAddColumns,
-      getSheets: () => sheets,
+      getSheets: () => sheetsRef.current,
       setActiveSheet: (idOrName: string) => {
-        const target = sheets.find(
+        const target = sheetsRef.current.find(
           (s) => s.id === idOrName || s.name.toLowerCase() === idOrName.toLowerCase()
         );
         if (target) {
           commitPendingEdits();
+          activeSheetIdRef.current = target.id;
           setActiveSheetId(target.id);
         }
       },
       addSheet: (name?: string) => {
+        if (readOnlyRef.current) return;
         handleAddSheet(name);
       },
+      applyRemoteOperations: applyRemoteOperationsImpl,
+      getPresence: () => localPresenceRef.current,
       exportXLSX: generateXLSX,
       exportPDF: generatePDF,
       exportCSV: generateCSV,
@@ -4245,10 +5209,12 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         binaryOrBase64: ArrayBuffer | Uint8Array | string,
         options?: ImportWorkbookOptions
       ) => {
+        if (readOnlyRef.current) return;
         const parsed = parseWorkbookXLSX(binaryOrBase64, 'xlsx');
         applyParsedResult(parsed, 'replace-workbook', {}, Boolean(options?.append));
       },
       importCSV: (csvText: string, options?: ImportSheetOptions) => {
+        if (readOnlyRef.current) return;
         const parsed = detectAndParseSpreadsheet(csvText, 'csv');
         const hasOffset = (options?.startRow ?? 1) > 1 || (options?.startCol ?? 0) > 0;
         applyParsedResult(
@@ -4258,6 +5224,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         );
       },
       importTSV: (tsvText: string, options?: ImportSheetOptions) => {
+        if (readOnlyRef.current) return;
         const parsed = detectAndParseSpreadsheet(tsvText, 'tsv');
         const hasOffset = (options?.startRow ?? 1) > 1 || (options?.startCol ?? 0) > 0;
         applyParsedResult(
@@ -4270,6 +5237,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         aoaRows: (string | number | boolean | null | undefined)[][],
         options?: ImportSheetOptions
       ) => {
+        if (readOnlyRef.current) return;
         const startRow = Math.max(1, options?.startRow ?? 1);
         const startCol = Math.max(0, options?.startCol ?? 0);
         const gridRes = aoaToCellGrid(aoaRows, { startRow, startCol });
@@ -4283,14 +5251,17 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         );
       },
       importJSON: (jsonTextOrWorkbook: string | unknown, options?: ImportWorkbookOptions) => {
+        if (readOnlyRef.current) return;
         const parsed = parseWorkbookJSON(jsonTextOrWorkbook);
         applyParsedResult(parsed, 'replace-workbook', {}, Boolean(options?.append));
       },
       importWorkbook: (workbook: WorkbookExportData, options?: ImportWorkbookOptions) => {
+        if (readOnlyRef.current) return;
         const parsed = parseWorkbookJSON(workbook);
         applyParsedResult(parsed, 'replace-workbook', {}, Boolean(options?.append));
       },
       importExcelXML: (xmlText: string, options?: ImportWorkbookOptions) => {
+        if (readOnlyRef.current) return;
         const parsed = parseWorkbookExcelXML(xmlText);
         applyParsedResult(parsed, 'replace-workbook', {}, Boolean(options?.append));
       },
@@ -4350,6 +5321,43 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 delete updated.borderLeft;
                 delete updated.borderRight;
                 nextFormats[id] = updated;
+                // Clear adjoining outer neighbor cell border flags so shared edges vanish cleanly
+                if (isTop && r > 1) {
+                  const topN = `${colL}${r - 1}`;
+                  if (nextFormats[topN]?.borderBottom) {
+                    const cp = { ...nextFormats[topN] };
+                    delete cp.borderBottom;
+                    if (cp.border === 'box' || cp.border === 'all') delete cp.border;
+                    nextFormats[topN] = cp;
+                  }
+                }
+                if (isBottom) {
+                  const botN = `${colL}${r + 1}`;
+                  if (nextFormats[botN]?.borderTop) {
+                    const cp = { ...nextFormats[botN] };
+                    delete cp.borderTop;
+                    if (cp.border === 'box' || cp.border === 'all') delete cp.border;
+                    nextFormats[botN] = cp;
+                  }
+                }
+                if (isLeft && c > 0) {
+                  const leftN = `${colIndexToLetter(c - 1)}${r}`;
+                  if (nextFormats[leftN]?.borderRight) {
+                    const cp = { ...nextFormats[leftN] };
+                    delete cp.borderRight;
+                    if (cp.border === 'box' || cp.border === 'all') delete cp.border;
+                    nextFormats[leftN] = cp;
+                  }
+                }
+                if (isRight) {
+                  const rightN = `${colIndexToLetter(c + 1)}${r}`;
+                  if (nextFormats[rightN]?.borderLeft) {
+                    const cp = { ...nextFormats[rightN] };
+                    delete cp.borderLeft;
+                    if (cp.border === 'box' || cp.border === 'all') delete cp.border;
+                    nextFormats[rightN] = cp;
+                  }
+                }
                 continue;
               }
 
@@ -4390,14 +5398,15 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               }
 
               if (addTop || addBottom || addLeft || addRight) {
+                const keepLegacy = prev.border === 'all' ? 'all' : undefined;
                 nextFormats[id] = {
                   ...prev,
-                  border: mode,
+                  border: mode === 'box' ? keepLegacy : mode,
                   borderColor: colorToUse ?? prev.borderColor,
-                  borderTop: prev.borderTop || addTop || undefined,
-                  borderBottom: prev.borderBottom || addBottom || undefined,
-                  borderLeft: prev.borderLeft || addLeft || undefined,
-                  borderRight: prev.borderRight || addRight || undefined,
+                  borderTop: prev.borderTop || (prev.border === 'all') || addTop || undefined,
+                  borderBottom: prev.borderBottom || (prev.border === 'all') || addBottom || undefined,
+                  borderLeft: prev.borderLeft || (prev.border === 'all') || addLeft || undefined,
+                  borderRight: prev.borderRight || (prev.border === 'all') || addRight || undefined,
                 };
               }
             }
@@ -4466,115 +5475,180 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
     const handleAddSheet = useCallback(
       (customName?: string) => {
+        if (readOnlyRef.current) return;
         commitPendingEdits();
         setActivePopover('none');
-        setSheets((prev) => {
-          let index = prev.length + 1;
-          let candidate = customName || `Sheet${index}`;
-          while (prev.some((s) => s.name.toLowerCase() === candidate.toLowerCase())) {
-            index++;
-            candidate = `Sheet${index}`;
-          }
-          const newSheet: SheetData = {
-            id: `sheet-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            name: candidate,
-            data: {},
-            formats: {},
-            rowCount: rows,
-            colCount: defaultColCount,
-            selectedCell: 'A1',
-          };
-          setActiveSheetId(newSheet.id);
-          return [...prev, newSheet];
-        });
+        const prev = sheetsRef.current;
+        let index = prev.length + 1;
+        let candidate = (customName || `Sheet${index}`).trim() || `Sheet${index}`;
+        while (prev.some((s) => s.name.toLowerCase() === candidate.toLowerCase())) {
+          index++;
+          candidate = `Sheet${index}`;
+        }
+        const newSheet: SheetData = {
+          id: `sheet-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: candidate,
+          data: {},
+          formats: {},
+          rowCount: rows,
+          colCount: defaultColCount,
+          selectedCell: 'A1',
+        };
+        commitSheetsSync([...prev, newSheet], newSheet.id);
+        emitLocalOperation({ type: 'add_sheet', sheet: newSheet });
       },
-      [commitPendingEdits, rows, defaultColCount]
+      [commitPendingEdits, commitSheetsSync, emitLocalOperation, rows, defaultColCount]
     );
 
     const handleSwitchSheet = useCallback(
       (sheetId: string) => {
-        if (sheetId === activeSheetId) return;
-        commitPendingEdits();
+        if (sheetId === activeSheetIdRef.current) return;
+        const activeFormula = editingCellRef.current
+          ? inlineTextRef.current
+          : (formulaDraftRef.current ?? '');
+        const isPointingFormula =
+          activeFormula.startsWith('=') &&
+          (Boolean(formulaPointRef.current) || /[=(,;:+\-*/^&<>]\s*$/.test(activeFormula));
+        if (isPointingFormula && !formulaPointRef.current) {
+          const curActive =
+            sheetsRef.current.find((s) => s.id === activeSheetIdRef.current) || sheetsRef.current[0];
+          formulaPointRef.current = {
+            originSheetId: curActive.id,
+            originSheetName: curActive.name,
+            targetCellId: editingCellRef.current || curActive.selectedCell || 'A1',
+            baseFormula: activeFormula,
+            viaFormulaBar: !editingCellRef.current,
+            lastInsertedLen: 0,
+          };
+        } else if (!isPointingFormula) {
+          commitPendingEdits();
+        }
         setActivePopover('none');
+        activeSheetIdRef.current = sheetId;
         setActiveSheetId(sheetId);
       },
-      [activeSheetId, commitPendingEdits]
+      [commitPendingEdits]
     );
 
     const handleDuplicateSheet = useCallback((sheetId: string) => {
+      if (readOnlyRef.current) return;
+      commitPendingEdits();
       setActivePopover('none');
-      setSheets((prev) => {
-        const src = prev.find((s) => s.id === sheetId);
-        if (!src) return prev;
-        let copyName = `Copy of ${src.name}`;
-        let i = 2;
-        while (prev.some((s) => s.name.toLowerCase() === copyName.toLowerCase())) {
-          copyName = `Copy of ${src.name} (${i++})`;
-        }
-        const newSheet: SheetData = {
-          id: `sheet-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          name: copyName,
-          data: { ...src.data },
-          formats: { ...src.formats },
-          rowCount: src.rowCount ?? rows,
-          colCount: src.colCount ?? defaultColCount,
-          selectedCell: src.selectedCell || 'A1',
-        };
-        setActiveSheetId(newSheet.id);
-        return [...prev, newSheet];
-      });
-    }, [rows, defaultColCount]);
+      const prev = sheetsRef.current;
+      const src = prev.find((s) => s.id === sheetId);
+      if (!src) return;
+      let copyName = `Copy of ${src.name}`;
+      let i = 2;
+      while (prev.some((s) => s.name.toLowerCase() === copyName.toLowerCase())) {
+        copyName = `Copy of ${src.name} (${i++})`;
+      }
+      const newSheet: SheetData = {
+        id: `sheet-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: copyName,
+        data: { ...src.data },
+        formats: { ...src.formats },
+        rowCount: src.rowCount ?? rows,
+        colCount: src.colCount ?? defaultColCount,
+        colWidths: src.colWidths ? { ...src.colWidths } : undefined,
+        rowHeights: src.rowHeights ? { ...src.rowHeights } : undefined,
+        selectedCell: src.selectedCell || 'A1',
+      };
+      commitSheetsSync([...prev, newSheet], newSheet.id);
+      emitLocalOperation({ type: 'add_sheet', sheet: newSheet });
+    }, [commitPendingEdits, commitSheetsSync, emitLocalOperation, rows, defaultColCount]);
 
     const handleDeleteSheet = useCallback(
       (sheetId: string) => {
+        if (readOnlyRef.current) return;
+        commitPendingEdits();
         setActivePopover('none');
-        setSheets((prev) => {
-          if (prev.length <= 1) return prev;
-          const idx = prev.findIndex((s) => s.id === sheetId);
-          const filtered = prev.filter((s) => s.id !== sheetId);
-          if (activeSheetId === sheetId) {
-            const fallback = filtered[Math.max(0, idx - 1)] || filtered[0];
-            setActiveSheetId(fallback.id);
-          }
-          return filtered;
-        });
+        const prev = sheetsRef.current;
+        if (prev.length <= 1) return;
+        const idx = prev.findIndex((s) => s.id === sheetId);
+        const filtered = prev.filter((s) => s.id !== sheetId);
+        let nextActiveId = activeSheetIdRef.current;
+        if (activeSheetIdRef.current === sheetId) {
+          const fallback = filtered[Math.max(0, idx - 1)] || filtered[0];
+          nextActiveId = fallback.id;
+        }
+        commitSheetsSync(filtered, nextActiveId);
+        emitLocalOperation({ type: 'delete_sheet', sheetId });
       },
-      [activeSheetId]
+      [commitPendingEdits, commitSheetsSync, emitLocalOperation]
     );
 
     const handleMoveSheet = useCallback((sheetId: string, delta: -1 | 1) => {
+      if (readOnlyRef.current) return;
       setActivePopover('none');
       setShowSheetColorPicker(false);
-      setSheets((prev) => {
-        const idx = prev.findIndex((s) => s.id === sheetId);
-        if (idx === -1) return prev;
-        const nextIdx = idx + delta;
-        if (nextIdx < 0 || nextIdx >= prev.length) return prev;
-        const next = [...prev];
-        const [item] = next.splice(idx, 1);
-        next.splice(nextIdx, 0, item);
-        return next;
-      });
-    }, []);
+      const prev = sheetsRef.current;
+      const idx = prev.findIndex((s) => s.id === sheetId);
+      if (idx === -1) return;
+      const nextIdx = idx + delta;
+      if (nextIdx < 0 || nextIdx >= prev.length) return;
+      const next = [...prev];
+      const [item] = next.splice(idx, 1);
+      next.splice(nextIdx, 0, item);
+      commitSheetsSync(next);
+      emitLocalOperation({ type: 'reorder_sheets', sheetIds: next.map((s) => s.id) });
+    }, [commitSheetsSync, emitLocalOperation]);
 
     const handleSetSheetColor = useCallback((sheetId: string, color?: string) => {
-      setSheets((prev) =>
-        prev.map((s) => (s.id === sheetId ? { ...s, tabColor: color } : s))
-      );
+      if (readOnlyRef.current) return;
+      const prev = sheetsRef.current;
+      const next = prev.map((s) => (s.id === sheetId ? { ...s, tabColor: color } : s));
+      commitSheetsSync(next);
+      emitLocalOperation({ type: 'set_sheet_meta', sheetId, tabColor: color ?? null });
       setShowSheetColorPicker(false);
       setActivePopover('none');
-    }, []);
+    }, [commitSheetsSync, emitLocalOperation]);
 
     const handleCommitRename = useCallback(() => {
-      if (!renamingSheetId) return;
+      if (!renamingSheetId || readOnlyRef.current) {
+        setRenamingSheetId(null);
+        return;
+      }
       const trimmed = renameText.trim();
-      if (trimmed) {
-        setSheets((prev) =>
-          prev.map((s) => (s.id === renamingSheetId ? { ...s, name: trimmed } : s))
+      const prev = sheetsRef.current;
+      const target = prev.find((s) => s.id === renamingSheetId);
+      if (trimmed && target && trimmed !== target.name) {
+        const collision = prev.some(
+          (s) => s.id !== renamingSheetId && s.name.toLowerCase() === trimmed.toLowerCase()
         );
+        if (!collision) {
+          const oldName = target.name;
+          const next = prev.map((s) => {
+            const nextData: CellGrid = {};
+            let dataChanged = false;
+            for (const [k, raw] of Object.entries(s.data)) {
+              if (typeof raw === 'string' && raw.startsWith('=')) {
+                const updated = renameSheetInFormula(raw, oldName, trimmed);
+                if (updated !== raw) dataChanged = true;
+                nextData[k] = updated;
+              } else {
+                nextData[k] = raw;
+              }
+            }
+            if (s.id === renamingSheetId) {
+              return { ...s, name: trimmed, data: dataChanged ? nextData : s.data };
+            }
+            return dataChanged ? { ...s, data: nextData } : s;
+          });
+          commitSheetsSync(next);
+          emitLocalOperation({ type: 'set_sheet_meta', sheetId: renamingSheetId, name: trimmed });
+        }
       }
       setRenamingSheetId(null);
-    }, [renamingSheetId, renameText]);
+    }, [renamingSheetId, renameText, commitSheetsSync, emitLocalOperation]);
+
+    const handleClearSheetById = useCallback(
+      (sheetId: string) => {
+        if (readOnlyRef.current) return;
+        commitPendingEdits();
+        updateSheetById(sheetId, (s) => ({ ...s, data: {}, formats: {} }), true);
+      },
+      [commitPendingEdits, updateSheetById]
+    );
 
     // --- Name Box Navigation ---
 
@@ -4634,6 +5708,31 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     const handleWebKeyDown = useCallback(
       (e: any) => {
         if (Platform.OS !== 'web') return;
+        if (isComposingRef.current || e?.isComposing || e?.keyCode === 229) return;
+        if (editingCell && formulaPointRef.current) {
+          if (e.key === 'Enter' || e.key === 'Tab') {
+            e.preventDefault();
+            e.stopPropagation?.();
+            commitPendingEdits();
+            const originCell = parseCellId(selectedCell);
+            if (originCell) {
+              const nextR = e.key === 'Enter' ? (e.shiftKey ? Math.max(1, originCell.row - 1) : Math.min(currentRows, originCell.row + 1)) : originCell.row;
+              const nextC = e.key === 'Tab' ? (e.shiftKey ? Math.max(0, originCell.colIndex - 1) : Math.min(currentCols - 1, originCell.colIndex + 1)) : originCell.colIndex;
+              selectCellTarget(`${colIndexToLetter(nextC)}${nextR}`, false, true);
+            }
+            return;
+          }
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation?.();
+            formulaPointRef.current = null;
+            editingCellRef.current = null;
+            setEditingCell(null);
+            inlineTextRef.current = '';
+            setInlineText('');
+            return;
+          }
+        }
         if (
           editingCell ||
           isFormulaBarFocused ||
@@ -4766,15 +5865,44 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         let nextCol = anchor.colIndex;
         let nextRow = anchor.row;
 
+        const jumpEdge = (dCol: number, dRow: number) => {
+          const isFilled = (c: number, r: number) => Boolean(data[`${colIndexToLetter(c)}${r}`]);
+          let c = anchor.colIndex;
+          let r = anchor.row;
+          const stepCol = c + dCol;
+          const stepRow = r + dRow;
+          if (stepCol < 0 || stepCol >= currentCols || stepRow < 1 || stepRow > currentRows) {
+            return { c, r };
+          }
+          const inBlock = isFilled(c, r) && isFilled(stepCol, stepRow);
+          c = stepCol;
+          r = stepRow;
+          while (true) {
+            const nc = c + dCol;
+            const nr = r + dRow;
+            if (nc < 0 || nc >= currentCols || nr < 1 || nr > currentRows) break;
+            if (inBlock) {
+              if (!isFilled(nc, nr)) break;
+            } else if (isFilled(c, r)) {
+              break;
+            }
+            c = nc;
+            r = nr;
+          }
+          return { c, r };
+        };
+
         if (key === 'ArrowUp') {
           e.preventDefault();
-          nextRow = Math.max(1, anchor.row - 1);
+          if (ctrl) nextRow = jumpEdge(0, -1).r;
+          else nextRow = Math.max(1, anchor.row - 1);
           selectCellTarget(`${colIndexToLetter(nextCol)}${nextRow}`, shift, true);
           return;
         }
         if (key === 'ArrowDown') {
           e.preventDefault();
-          nextRow = Math.min(currentRows, anchor.row + 1);
+          if (ctrl) nextRow = jumpEdge(0, 1).r;
+          else nextRow = Math.min(currentRows, anchor.row + 1);
           selectCellTarget(`${colIndexToLetter(nextCol)}${nextRow}`, shift, true);
           return;
         }
@@ -4788,16 +5916,21 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         }
         if (key === 'ArrowLeft') {
           e.preventDefault();
-          nextCol = Math.max(0, anchor.colIndex - 1);
+          if (ctrl) nextCol = jumpEdge(-1, 0).c;
+          else nextCol = Math.max(0, anchor.colIndex - 1);
           selectCellTarget(`${colIndexToLetter(nextCol)}${nextRow}`, shift, true);
           return;
         }
         if (key === 'ArrowRight' || key === 'Tab') {
           e.preventDefault();
-          nextCol =
-            key === 'Tab' && shift
-              ? Math.max(0, anchor.colIndex - 1)
-              : Math.min(currentCols - 1, anchor.colIndex + 1);
+          if (key === 'ArrowRight' && ctrl) {
+            nextCol = jumpEdge(1, 0).c;
+          } else {
+            nextCol =
+              key === 'Tab' && shift
+                ? Math.max(0, anchor.colIndex - 1)
+                : Math.min(currentCols - 1, anchor.colIndex + 1);
+          }
           selectCellTarget(`${colIndexToLetter(nextCol)}${nextRow}`, key !== 'Tab' && shift, true);
           return;
         }
@@ -4839,6 +5972,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           const val = data[selectedCell] || '';
           inlineTextRef.current = val;
           setInlineText(val);
+          editingCellRef.current = selectedCell;
           setEditingCell(selectedCell);
           return;
         }
@@ -4857,6 +5991,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           e.preventDefault();
           inlineTextRef.current = key;
           setInlineText(key);
+          editingCellRef.current = selectedCell;
           setEditingCell(selectedCell);
         }
       },
@@ -4898,6 +6033,14 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         const activeEl = doc?.activeElement;
         const tag = activeEl?.tagName?.toUpperCase?.();
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || activeEl?.isContentEditable) {
+          return;
+        }
+        const containerNode = containerRef.current;
+        const isWithinInstance =
+          instanceFocusedRef.current ||
+          (containerNode &&
+            (containerNode === activeEl || containerNode.contains?.(activeEl)));
+        if (!isWithinInstance) {
           return;
         }
         handleWebKeyDownRef.current(e);
@@ -4960,17 +6103,23 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       if (!selectionEnd || selectionEnd === selectedCell) return null;
       const ids = getSelectedCellIds(selectedCell, selectionEnd);
       if (ids.length <= 1 || ids.length > 5000) return null;
-      let sum = 0;
-      let numCount = 0;
-      for (const id of ids) {
-        const val = computedValues[id] ?? data[id] ?? '';
-        if (!val) continue;
-        const n = Number(val.replace(/[$,%\s]/g, ''));
-        if (!isNaN(n) && isFinite(n)) {
-          sum += n;
-          numCount++;
+      const statsCol = (() => {
+        let s = 0;
+        let c = 0;
+        for (const id of ids) {
+          const val = computedValues[id] ?? data[id] ?? '';
+          if (!val) continue;
+          const n = Number(String(val).replace(/[($₹€£¥,%\s)]/g, ''));
+          if (String(val).trim() && /^\s*[+-]?[$₹€£¥]?[\d,.]+%?\s*$|^\([$₹€£¥]?[\d,.]+%?\)$/.test(String(val).trim()) && !isNaN(n) && isFinite(n)) {
+            const neg = String(val).trim().startsWith('(') && String(val).trim().endsWith(')');
+            s += neg ? -n : n;
+            c++;
+          }
         }
-      }
+        return { sum: s, numCount: c };
+      })();
+      const numCount = statsCol.numCount;
+      const sum = statsCol.sum;
       if (numCount === 0) return null;
       const avg = sum / numCount;
       return {
@@ -4997,6 +6146,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           dropPreviewBounds !== null &&
           rowNum >= dropPreviewBounds.minRow &&
           rowNum <= dropPreviewBounds.maxRow;
+        const inAutofill =
+          autofillPreviewBounds !== null &&
+          rowNum >= autofillPreviewBounds.minRow &&
+          rowNum <= autofillPreviewBounds.maxRow;
         const editingCol =
           editingParsed && editingParsed.row === rowNum ? editingParsed.colIndex : -1;
         const rowEditingText = editingCol !== -1 ? inlineText : '';
@@ -5032,13 +6185,18 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             rangeMinCol={inRange && selectionBounds ? selectionBounds.minCol : -1}
             rangeMaxCol={inRange && selectionBounds ? selectionBounds.maxCol : -1}
             rangeRowEdgeMask={rangeRowEdgeMask}
+            readOnly={readOnly}
+            collaboratorsByCell={collaboratorsByCell}
             dropMinCol={inDrop && dropPreviewBounds ? dropPreviewBounds.minCol : -1}
             dropMaxCol={inDrop && dropPreviewBounds ? dropPreviewBounds.maxCol : -1}
+            autofillMinCol={inAutofill && autofillPreviewBounds ? autofillPreviewBounds.minCol : -1}
+            autofillMaxCol={inAutofill && autofillPreviewBounds ? autofillPreviewBounds.maxCol : -1}
             zoomScale={zoomScale}
             palette={palette}
             onPressCell={handlePressCell}
             onCellMouseDown={handleCellMouseDown}
             onCellMouseEnter={handleCellMouseEnter}
+            onStartFillHandle={handleStartFillHandle}
             onCellTouchHoldStart={handleCellTouchHoldStart}
             onOpenCellContextMenu={handleOpenCellContextMenu}
             onChangeInline={handleChangeInline}
@@ -5062,12 +6220,16 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         editingParsed,
         inlineText,
         selectionBounds,
+        readOnly,
+        collaboratorsByCell,
         dropPreviewBounds,
+        autofillPreviewBounds,
         zoomScale,
         palette,
         handlePressCell,
         handleCellMouseDown,
         handleCellMouseEnter,
+        handleStartFillHandle,
         handleCellTouchHoldStart,
         handleOpenCellContextMenu,
         handleChangeInline,
@@ -5089,21 +6251,40 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       Platform.OS === 'web'
         ? {
             tabIndex: 0,
+            onFocus: () => {
+              instanceFocusedRef.current = true;
+            },
+            onBlur: (e: any) => {
+              const related = e?.relatedTarget;
+              const node = containerRef.current;
+              if (!node || !related || !node.contains?.(related)) {
+                instanceFocusedRef.current = false;
+              }
+            },
+            onMouseDown: () => {
+              instanceFocusedRef.current = true;
+            },
           }
         : {};
 
     return (
       <KeyboardAvoidingView
-        ref={containerRef}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={[
           styles.container,
           { backgroundColor: palette.bg },
-          Platform.OS === 'web' && ({ outlineStyle: 'none' } as any),
           style,
         ]}
-        {...webWrapperProps}
       >
+        <View
+          ref={containerRef}
+          collapsable={false}
+          style={[
+            { flex: 1 },
+            Platform.OS === 'web' && ({ outlineStyle: 'none' } as any),
+          ]}
+          {...webWrapperProps}
+        >
         {/* 1. Vicharhub + Google Sheets Hybrid Top Formatting Toolbar */}
         {showToolbar && (
           <View
@@ -5760,7 +6941,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               {/* Formulas Guide & Insert */}
               <ToolButton
                 label="Formulas guide"
-                onPress={() => setShowFormulasHelp((v) => !v)}
+                onPress={() => {
+                  if (showFormulasHelp) setFormulaSearch('');
+                  setShowFormulasHelp((v) => !v);
+                }}
                 onShowTooltip={handleShowTooltip}
                 style={[
                   styles.toolWideBtn,
@@ -5829,11 +7013,12 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           >
             <View style={styles.formulasHelpHeader}>
               <Text style={[styles.formulasHelpTitle, { color: palette.helpTitle }]}>
-                ∑ Supported Formulas (tap any to insert)
+                {`∑ Supported Formulas (${filteredFormulaCatalog.length}/${FORMULA_CATALOG.length}) — scroll to see all, tap any to insert`}
               </Text>
               <TouchableOpacity
                 onPress={() => {
                   setHoveredFormulaName(null);
+                  setFormulaSearch('');
                   setShowFormulasHelp(false);
                 }}
                 style={styles.helpCloseBtn}
@@ -5841,15 +7026,37 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 <Text style={{ color: palette.mutedText, fontSize: 15, fontWeight: '700' }}>✕</Text>
               </TouchableOpacity>
             </View>
+            <TextInput
+              value={formulaSearch}
+              onChangeText={setFormulaSearch}
+              placeholder="Search formulas… e.g. SUM, LOOKUP, DATE"
+              placeholderTextColor={palette.mutedText}
+              autoCapitalize="none"
+              autoCorrect={false}
+              style={[
+                styles.formulaSearchInput,
+                {
+                  backgroundColor: palette.toolbarBtnBg,
+                  borderColor: palette.helpBorder,
+                  color: palette.cellText,
+                },
+              ]}
+            />
             <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
+              style={styles.formulasHelpList}
               contentContainerStyle={styles.formulasHelpScroll}
+              showsVerticalScrollIndicator
+              nestedScrollEnabled
               {...(Platform.OS === 'web'
                 ? ({ onMouseLeave: () => setHoveredFormulaName(null) } as any)
                 : {})}
             >
-              {FORMULA_CATALOG.map((item) => {
+              {filteredFormulaCatalog.length === 0 && (
+                <Text style={[styles.formulaHelpEmpty, { color: palette.mutedText }]}>
+                  {`No formulas match "${formulaSearch.trim()}"`}
+                </Text>
+              )}
+              {filteredFormulaCatalog.map((item) => {
                 const isHovered = hoveredFormulaName === item.name;
                 return (
                   <TouchableOpacity
@@ -5955,19 +7162,44 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 ref={formulaInputRef}
                 value={displayedFormulaBarValue}
                 onChangeText={handleFormulaBarChange}
+                {...(Platform.OS === 'web'
+                  ? ({
+                      onCompositionStart: () => {
+                        isComposingRef.current = true;
+                      },
+                      onCompositionEnd: () => {
+                        isComposingRef.current = false;
+                      },
+                    } as any)
+                  : {})}
                 onFocus={() => {
-                  const raw = data[selectedCell] || '';
-                  formulaDraftRef.current = raw;
-                  setFormulaDraft(raw);
+                  if (formulaDraftRef.current === null) {
+                    const raw = data[selectedCell] || '';
+                    formulaDraftRef.current = raw;
+                    setFormulaDraft(raw);
+                  }
                   setIsFormulaBarFocused(true);
                 }}
                 onKeyPress={(e: any) => {
-                  const key = e?.nativeEvent?.key;
+                  const ne = e?.nativeEvent;
+                  if (isComposingRef.current || ne?.isComposing || ne?.keyCode === 229) return;
+                  const key = ne?.key;
                   if (key === 'Enter') {
                     e?.preventDefault?.();
                     e?.stopPropagation?.();
                     formulaEnterHandledRef.current = true;
-                    handleFormulaBarSubmit(Boolean(e?.nativeEvent?.shiftKey));
+                    handleFormulaBarSubmit(Boolean(ne?.shiftKey));
+                  } else if (key === 'Escape') {
+                    e?.preventDefault?.();
+                    e?.stopPropagation?.();
+                    formulaEnterHandledRef.current = true;
+                    formulaPointRef.current = null;
+                    formulaDraftRef.current = null;
+                    setFormulaDraft(null);
+                    editingCellRef.current = null;
+                    setEditingCell(null);
+                    setIsFormulaBarFocused(false);
+                    focusGridContainer();
                   }
                 }}
                 onSubmitEditing={() => {
@@ -5980,7 +7212,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 onBlur={() => {
                   if (formulaEnterHandledRef.current) {
                     formulaEnterHandledRef.current = false;
-                  } else {
+                  } else if (!formulaPointRef.current) {
                     commitPendingEdits();
                   }
                   setIsFormulaBarFocused(false);
@@ -6486,6 +7718,19 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                           ]}
                         >
                           <Text style={[styles.sheetTabDot, { color: tabDotColor }]}>▦</Text>
+                          {collaboratorsBySheet[sheet.id] &&
+                            collaboratorsBySheet[sheet.id].length > 0 && (
+                              <View
+                                style={{
+                                  width: 7,
+                                  height: 7,
+                                  borderRadius: 4,
+                                  backgroundColor:
+                                    collaboratorsBySheet[sheet.id][0].user.color || '#ec4899',
+                                  marginRight: 4,
+                                }}
+                              />
+                            )}
                           <Text
                             style={[
                               styles.sheetTabText,
@@ -6529,6 +7774,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               <>
                 {/* Desktop / Wide Web Single-Row Sheet Tabs + Quick Adder */}
                 <View style={styles.sheetBarLeft}>
+                  {!readOnly && (
                   <TouchableOpacity
                     onPress={() => handleAddSheet()}
                     style={[
@@ -6544,6 +7790,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                       +
                     </Text>
                   </TouchableOpacity>
+                  )}
 
                   <TouchableOpacity
                     onPress={(e: any) => {
@@ -6674,6 +7921,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                     </View>
                   )}
 
+                  {!readOnly ? (
                   <View style={styles.rowColAdder}>
                     <Text style={[styles.adderLabel, { color: palette.mutedText }]}>
                       {currentRows}×{currentCols}
@@ -6717,6 +7965,11 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                       <Text style={[styles.adderBtnText, { color: palette.cellText }]}>+ Col</Text>
                     </TouchableOpacity>
                   </View>
+                  ) : (
+                    <Text style={[styles.adderLabel, { color: palette.mutedText }]}>
+                      Read-only · {currentRows}×{currentCols}
+                    </Text>
+                  )}
                 </View>
               </>
             )}
@@ -6761,6 +8014,12 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                         ? 216
                         : 184;
 
+            const estCardH =
+              activePopover === 'borders' || activePopover === 'textColor' || activePopover === 'fillColor'
+                ? 300
+                : activePopover === 'exportMenu'
+                  ? 360
+                  : 260;
             const webFixedCardStyle: any =
               isWebAnchored && popoverAnchor
                 ? popoverAnchor.placement === 'above'
@@ -6772,7 +8031,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                   : {
                       position: 'fixed',
                       left: Math.max(8, Math.min(winW - estCardW - 8, popoverAnchor.x)),
-                      top: Math.max(8, Math.min(winH - 260, popoverAnchor.y)),
+                      top: Math.max(8, Math.min(winH - estCardH - 12, popoverAnchor.y)),
                     }
                 : null;
 
@@ -6993,13 +8252,12 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                             </TouchableOpacity>
 
                             <TouchableOpacity
+                              disabled={readOnly}
                               onPress={() => {
                                 setActivePopover('none');
-                                setSheets((prev) =>
-                                  prev.map((s) =>
-                                    s.id === menuSheetId ? { ...s, data: {}, formats: {} } : s
-                                  )
-                                );
+                                if (!readOnly && menuSheetId) {
+                                  handleClearSheetById(menuSheetId);
+                                }
                               }}
                               onLayout={(e) => {
                                 menuItemPosRef.current[clearIdx] = {
@@ -9430,6 +10688,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             </KeyboardAvoidingView>
           </Modal>
         )}
+        </View>
       </KeyboardAvoidingView>
     );
   }
@@ -9579,21 +10838,44 @@ const styles = StyleSheet.create({
   formulasHelpTitle: {
     fontSize: 12.5,
     fontWeight: '700',
+    flex: 1,
+    marginRight: 8,
   },
   helpCloseBtn: {
     padding: 4,
   },
+  formulasHelpList: {
+    maxHeight: 260,
+  },
   formulasHelpScroll: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 8,
-    paddingBottom: 2,
+    paddingBottom: 4,
+    paddingRight: 6,
+  },
+  formulaSearchInput: {
+    borderWidth: 1,
+    borderRadius: 7,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    fontSize: 13,
+    marginBottom: 8,
+  },
+  formulaHelpEmpty: {
+    fontSize: 12.5,
+    paddingVertical: 12,
+    alignSelf: 'stretch',
+    textAlign: 'center',
   },
   formulaHelpChip: {
     borderWidth: 1,
     borderRadius: 7,
     paddingHorizontal: 10,
     paddingVertical: 6,
-    maxWidth: 220,
+    flexBasis: 200,
+    flexGrow: 1,
+    maxWidth: 300,
   },
   formulaHelpSig: {
     fontSize: 12,
