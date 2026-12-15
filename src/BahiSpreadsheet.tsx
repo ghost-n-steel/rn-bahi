@@ -5295,6 +5295,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               colWidths: imp.colWidths ? { ...imp.colWidths } : undefined,
               rowHeights: imp.rowHeights ? { ...imp.rowHeights } : undefined,
               tabColor: imp.tabColor,
+              mergedCells: imp.mergedCells && imp.mergedCells.length > 0 ? imp.mergedCells : undefined,
               selectedCell: 'A1',
             };
           });
@@ -5347,6 +5348,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               rowCount: Math.max(rows, imp.rowCount || 1),
               colCount: Math.max(defaultColCount, imp.colCount || 1),
               tabColor: imp.tabColor,
+              mergedCells: imp.mergedCells && imp.mergedCells.length > 0 ? imp.mergedCells : undefined,
               selectedCell: 'A1',
             };
           });
@@ -5388,6 +5390,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             rowCount: Math.max(rows, imp.rowCount || 1),
             colCount: Math.max(defaultColCount, imp.colCount || 1),
             tabColor: imp.tabColor,
+            mergedCells: imp.mergedCells && imp.mergedCells.length > 0 ? imp.mergedCells : undefined,
             selectedCell: 'A1',
           };
         });
@@ -8158,6 +8161,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                   applyFormatToSelection((f) => ({
                     ...f,
                     numberFormat: f.numberFormat === 'currency' ? 'general' : 'currency',
+                    currencySymbol: f.numberFormat === 'currency' ? undefined : '₹',
                   }))
                 }
                 onShowTooltip={handleShowTooltip}

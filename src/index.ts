@@ -57,6 +57,8 @@ export {
   exportTSV,
   getPopulatedBounds,
   isDelimitedImportFormat,
+  normalizeCellFormat,
+  normalizeMergedRanges,
   parseDelimitedText,
   parseSpreadsheetInput,
   parseWorkbookExcelXML,

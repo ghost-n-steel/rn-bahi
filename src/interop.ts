@@ -5,6 +5,7 @@ import {
   colIndexToLetter,
   formatDisplayValue,
   parseCellId,
+  parseCellRange,
 } from './formulaEngine';
 import {
   CellFormat,
@@ -16,6 +17,7 @@ import {
   ExportXLSXOptions,
   ImportFormat,
   ImportSheetOptions,
+  MergedRange,
   SheetData,
   WorkbookExportData,
 } from './types';
@@ -31,6 +33,7 @@ export interface ParsedSheetResult {
     colWidths?: Record<number, number>;
     rowHeights?: Record<number, number>;
     tabColor?: string;
+    mergedCells?: MergedRange[];
   }>;
   activeSheetName?: string;
   detectedDelimiter?: string;
@@ -182,7 +185,7 @@ function convertTextCell(
     if (!isNaN(num) && isFinite(num)) {
       return {
         value: String(num),
-        format: { numberFormat: 'currency' },
+        format: { numberFormat: 'currency', currencySymbol: curMatch[2] },
       };
     }
   }
@@ -238,6 +241,138 @@ export function sheetToAOA(
   return matrix;
 }
 
+const APP_NUMBER_FORMATS = [
+  'general', 'currency', 'percent', 'number', 'date', 'datetime', 'time', 'accounting', 'scientific',
+];
+
+/**
+ * Convert a foreign cell-format object into rn-bahi's `CellFormat` (idempotent).
+ *
+ * Accepts spreadsheet/JSON payloads that use web/Excel-style keys, e.g.
+ * `{ backgroundColor, color, fontWeight, fontStyle, textDecoration, textAlign,
+ *    borderTop: '1px solid #94A3B8', numberFormat: '₹#,##,##0.00' }`,
+ * or a wrapped cell `{ value, style: { ... } }`, and maps them cleanly:
+ * `backgroundColor→bgColor`, `color→textColor`, `fontWeight:'bold'→bold`,
+ * `textAlign→align`, border css strings → border flags + `borderColor`, and
+ * number-format masks → `numberFormat` (+ `currencySymbol`/`decimals`).
+ * App-native keys pass through unchanged. `verticalAlign` and border styles
+ * (solid/double/…) have no app equivalent and are dropped (edges still apply).
+ */
+export function normalizeCellFormat(input: unknown): CellFormat {
+  if (!input || typeof input !== 'object') return {};
+  const src: any = input as any;
+  const styleObj: any = src.style && typeof src.style === 'object' ? src.style : {};
+  const m: any = { ...styleObj, ...src };
+  const out: CellFormat = { ...(src as CellFormat) };
+
+  if (out.bgColor == null && typeof m.backgroundColor === 'string') out.bgColor = m.backgroundColor;
+  if (out.textColor == null && typeof m.color === 'string') out.textColor = m.color;
+
+  const weight = m.fontWeight;
+  if (weight === 'bold' || weight === 'bolder' || Number(weight) >= 600) out.bold = true;
+  if (m.fontStyle === 'italic' || m.fontStyle === 'oblique') out.italic = true;
+  if (typeof m.textDecoration === 'string') {
+    if (m.textDecoration.includes('underline')) out.underline = true;
+    if (m.textDecoration.includes('line-through')) out.strikethrough = true;
+  }
+
+  const align = m.align ?? m.textAlign;
+  if (align === 'left' || align === 'center' || align === 'right') out.align = align;
+  if (typeof m.fontSize === 'number' && Number.isFinite(m.fontSize)) out.fontSize = m.fontSize;
+
+  const hexOf = (v: unknown): string | undefined => {
+    if (typeof v !== 'string') return undefined;
+    const hit = v.match(/#[0-9a-fA-F]{3,8}\b/);
+    return hit ? hit[0] : undefined;
+  };
+  let borderColor: string | undefined;
+  const edges = ['Top', 'Bottom', 'Left', 'Right'] as const;
+  for (const edge of edges) {
+    const v = m[`border${edge}`];
+    if (typeof v === 'string' && v.trim().toLowerCase() !== 'none' && v.trim() !== '') {
+      out[`border${edge}`] = true;
+      borderColor = hexOf(v) || borderColor;
+    }
+  }
+  if (typeof m.border === 'string' && m.border.trim().toLowerCase() !== 'none') {
+    out.border = 'all';
+    out.borderTop = true;
+    out.borderBottom = true;
+    out.borderLeft = true;
+    out.borderRight = true;
+    borderColor = hexOf(m.border) || borderColor;
+  }
+  if (borderColor && out.borderColor == null) out.borderColor = borderColor;
+
+  const nf = m.numberFormat;
+  if (typeof nf === 'string' && nf.trim() !== '') {
+    if (!APP_NUMBER_FORMATS.includes(nf)) {
+      // Excel-style mask, e.g. ₹#,##,##0.00 / #,##0.00 / 0.00% / dd-mm-yyyy
+      const decimalsMatch = nf.match(/\.([0#]+)/);
+      const maskDecimals = decimalsMatch ? decimalsMatch[1].length : undefined;
+      const symbol = nf.match(/[$€£₹¥]/)?.[0];
+      if (symbol) {
+        out.numberFormat = 'currency';
+        if (out.currencySymbol == null) out.currencySymbol = symbol;
+      } else if (nf.includes('%')) {
+        out.numberFormat = 'percent';
+      } else if (/yyyy|yy|dd|mm/i.test(nf) && !/[#0]/.test(nf.replace(/yyyy|yy|dd|mm/gi, ''))) {
+        out.numberFormat = 'date';
+      } else if (/[#0]/.test(nf)) {
+        out.numberFormat = 'number';
+      }
+      if (maskDecimals != null && out.decimals == null) out.decimals = Math.min(6, maskDecimals);
+    } else if (out.numberFormat == null) {
+      out.numberFormat = nf as CellFormat['numberFormat'];
+    }
+  }
+
+  delete (out as any).backgroundColor;
+  delete (out as any).color;
+  delete (out as any).fontWeight;
+  delete (out as any).fontStyle;
+  delete (out as any).textDecoration;
+  delete (out as any).textAlign;
+  delete (out as any).verticalAlign;
+  delete (out as any).style;
+  delete (out as any).value;
+  delete (out as any).v;
+  return out;
+}
+
+/** Convert foreign merged-range payloads to app `MergedRange[]` (`{start, end}` cell ids). */
+export function normalizeMergedRanges(raw: unknown): MergedRange[] {
+  if (!Array.isArray(raw)) return [];
+  const out: MergedRange[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const it: any = item as any;
+    if (typeof it.start === 'string' && typeof it.end === 'string') {
+      const s = parseCellId(it.start);
+      const e = parseCellId(it.end);
+      if (s && e) out.push({ start: s.cellId, end: e.cellId });
+    } else if (typeof it.range === 'string') {
+      const cells = parseCellRange(it.range);
+      if (cells.length >= 2) {
+        const s = parseCellId(cells[0].split('!').pop() || cells[0]);
+        const e = parseCellId(cells[cells.length - 1].split('!').pop() || cells[cells.length - 1]);
+        if (s && e) out.push({ start: s.cellId, end: e.cellId });
+      }
+    } else if (
+      typeof it.startRow === 'number' &&
+      typeof it.startCol === 'number' &&
+      typeof it.endRow === 'number' &&
+      typeof it.endCol === 'number'
+    ) {
+      out.push({
+        start: `${colIndexToLetter(it.startCol)}${it.startRow + 1}`,
+        end: `${colIndexToLetter(it.endCol)}${it.endRow + 1}`,
+      });
+    }
+  }
+  return out;
+}
+
 export function aoaToCellGrid(
   rows: (string | number | boolean | null | undefined)[][],
   options: { startRow?: number; startCol?: number; convertText?: boolean } = {}
@@ -260,6 +395,18 @@ export function aoaToCellGrid(
     for (let cIdx = 0; cIdx < row.length; cIdx++) {
       const raw = row[cIdx];
       if (raw === null || raw === undefined) continue;
+      const cellIdEarly = `${colIndexToLetter(startCol + cIdx)}${targetRow}`;
+      if (typeof raw === 'object') {
+        // Wrapped cell payload: { value, style?, numberFormat? } (Excel/JSON style dumps)
+        const cellObj: any = raw as any;
+        const cellValue = cellObj.value ?? cellObj.v;
+        if (cellValue !== null && cellValue !== undefined && String(cellValue) !== '') {
+          nextData[cellIdEarly] = String(cellValue);
+        }
+        const cellFormat = normalizeCellFormat(cellObj);
+        if (Object.keys(cellFormat).length > 0) nextFormats[cellIdEarly] = cellFormat;
+        continue;
+      }
       const str = String(raw);
       if (str === '') continue;
       const cellId = `${colIndexToLetter(startCol + cIdx)}${targetRow}`;
@@ -1097,6 +1244,9 @@ export function serializeWorkbookJSON(
       colCount: s.colCount,
       ...(s.colWidths ? { colWidths: { ...s.colWidths } } : {}),
       ...(s.rowHeights ? { rowHeights: { ...s.rowHeights } } : {}),
+      ...(s.mergedCells && s.mergedCells.length > 0
+        ? { mergedCells: s.mergedCells.map((m) => ({ ...m })) }
+        : {}),
       tabColor: s.tabColor,
       selectedCell: s.selectedCell,
       selectionEnd: s.selectionEnd,
@@ -1130,21 +1280,31 @@ export function parseWorkbookJSON(input: string | unknown): ParsedSheetResult {
       .filter((s) => s && typeof s === 'object')
       .map((s, idx) => {
         const data: CellGrid = {};
+        const pendingDataFormats: CellFormatMap = {};
         if (s.data && typeof s.data === 'object') {
           for (const [k, v] of Object.entries(s.data)) {
             const cellParsed = parseCellId(k);
             if (!cellParsed) continue;
-            if (v !== null && v !== undefined && String(v) !== '') {
+            if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
+              // Wrapped cell: { value, style?, numberFormat? }
+              const cellObj: any = v as any;
+              const cellValue = cellObj.value ?? cellObj.v;
+              if (cellValue !== null && cellValue !== undefined && String(cellValue) !== '') {
+                data[cellParsed.cellId] = String(cellValue);
+              }
+              const cellFormat = normalizeCellFormat(cellObj);
+              if (Object.keys(cellFormat).length > 0) pendingDataFormats[cellParsed.cellId] = cellFormat;
+            } else if (v !== null && v !== undefined && String(v) !== '') {
               data[cellParsed.cellId] = String(v);
             }
           }
         }
-        const formats: CellFormatMap = {};
+        const formats: CellFormatMap = { ...pendingDataFormats };
         if (s.formats && typeof s.formats === 'object') {
           for (const [k, fmt] of Object.entries(s.formats)) {
             if (!fmt || typeof fmt !== 'object') continue;
             const cellParsed = parseCellId(k);
-            formats[cellParsed ? cellParsed.cellId : k.toUpperCase()] = { ...fmt };
+            formats[cellParsed ? cellParsed.cellId : k.toUpperCase()] = normalizeCellFormat(fmt);
           }
         }
         const bounds = getPopulatedBounds(data, formats);
@@ -1157,6 +1317,9 @@ export function parseWorkbookJSON(input: string | unknown): ParsedSheetResult {
           colWidths: s.colWidths && typeof s.colWidths === 'object' ? { ...s.colWidths } : undefined,
           rowHeights: s.rowHeights && typeof s.rowHeights === 'object' ? { ...s.rowHeights } : undefined,
           tabColor: typeof s.tabColor === 'string' ? s.tabColor : undefined,
+          mergedCells: normalizeMergedRanges(
+            (s as any).mergedCells ?? (s as any).mergedRanges
+          ),
         };
       });
 
@@ -1181,27 +1344,44 @@ export function parseWorkbookJSON(input: string | unknown): ParsedSheetResult {
       typeof v === 'string' ||
       typeof v === 'number' ||
       typeof v === 'boolean';
+    const isWrappedCellValue = (v: unknown) =>
+      !!v &&
+      typeof v === 'object' &&
+      !Array.isArray(v) &&
+      ('value' in (v as any) || 'style' in (v as any) || 'numberFormat' in (v as any));
 
     const looksLikeCellGrid =
       entries.length === 0 ||
-      entries.every(([k, v]) => parseCellId(k) !== null && isPrimitiveCellValue(v));
+      entries.every(
+        ([k, v]) => parseCellId(k) !== null && (isPrimitiveCellValue(v) || isWrappedCellValue(v))
+      );
 
     if (looksLikeCellGrid) {
       const data: CellGrid = {};
+      const formats: CellFormatMap = {};
       for (const [k, v] of entries) {
         const p = parseCellId(k);
-        if (p && v !== null && v !== undefined && String(v) !== '') {
+        if (!p) continue;
+        if (isWrappedCellValue(v)) {
+          const cellObj: any = v as any;
+          const cellValue = cellObj.value ?? cellObj.v;
+          if (cellValue !== null && cellValue !== undefined && String(cellValue) !== '') {
+            data[p.cellId] = String(cellValue);
+          }
+          const cellFormat = normalizeCellFormat(cellObj);
+          if (Object.keys(cellFormat).length > 0) formats[p.cellId] = cellFormat;
+        } else if (v !== null && v !== undefined && String(v) !== '') {
           data[p.cellId] = String(v);
         }
       }
-      const bounds = getPopulatedBounds(data);
+      const bounds = getPopulatedBounds(data, formats);
       return {
         format: 'json',
         sheets: [
           {
             name: 'Imported Sheet',
             data,
-            formats: {},
+            formats,
             rowCount: bounds.maxRow,
             colCount: bounds.maxCol,
           },

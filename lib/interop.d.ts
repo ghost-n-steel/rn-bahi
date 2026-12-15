@@ -1,4 +1,4 @@
-import { CellFormatMap, CellGrid, ExportAOAOptions, ExportDelimitedOptions, ExportPDFOptions, ExportXLSXOptions, ImportFormat, ImportSheetOptions, SheetData } from './types';
+import { CellFormat, CellFormatMap, CellGrid, ExportAOAOptions, ExportDelimitedOptions, ExportPDFOptions, ExportXLSXOptions, ImportFormat, ImportSheetOptions, MergedRange, SheetData } from './types';
 export interface ParsedSheetResult {
     format: ImportFormat;
     sheets: Array<{
@@ -10,6 +10,7 @@ export interface ParsedSheetResult {
         colWidths?: Record<number, number>;
         rowHeights?: Record<number, number>;
         tabColor?: string;
+        mergedCells?: MergedRange[];
     }>;
     activeSheetName?: string;
     detectedDelimiter?: string;
@@ -22,6 +23,22 @@ export declare function sheetToAOA(data: CellGrid, computedValues?: Record<strin
     rowCount?: number;
     colCount?: number;
 }): string[][];
+/**
+ * Convert a foreign cell-format object into rn-bahi's `CellFormat` (idempotent).
+ *
+ * Accepts spreadsheet/JSON payloads that use web/Excel-style keys, e.g.
+ * `{ backgroundColor, color, fontWeight, fontStyle, textDecoration, textAlign,
+ *    borderTop: '1px solid #94A3B8', numberFormat: '₹#,##,##0.00' }`,
+ * or a wrapped cell `{ value, style: { ... } }`, and maps them cleanly:
+ * `backgroundColor→bgColor`, `color→textColor`, `fontWeight:'bold'→bold`,
+ * `textAlign→align`, border css strings → border flags + `borderColor`, and
+ * number-format masks → `numberFormat` (+ `currencySymbol`/`decimals`).
+ * App-native keys pass through unchanged. `verticalAlign` and border styles
+ * (solid/double/…) have no app equivalent and are dropped (edges still apply).
+ */
+export declare function normalizeCellFormat(input: unknown): CellFormat;
+/** Convert foreign merged-range payloads to app `MergedRange[]` (`{start, end}` cell ids). */
+export declare function normalizeMergedRanges(raw: unknown): MergedRange[];
 export declare function aoaToCellGrid(rows: (string | number | boolean | null | undefined)[][], options?: {
     startRow?: number;
     startCol?: number;

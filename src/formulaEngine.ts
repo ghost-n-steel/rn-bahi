@@ -3022,9 +3022,16 @@ export function computeSheetValues(
   const cache = new Map<string, ScalarValue>();
   const result: Record<string, string> = {};
   const sheetKey = currentSheetName || '__DEFAULT__';
+  // Same-sheet refs resolve through the sheets map; if the caller named the current
+  // sheet but omitted it from the map, fall back to `grid` instead of failing with #REF!.
+  const effectiveSheetsByName: Record<string, CellGrid> = { ...(sheetsByName || {}) };
+  if (currentSheetName && !effectiveSheetsByName[currentSheetName]) {
+    effectiveSheetsByName[currentSheetName] = grid;
+  }
 
   for (const cellId of Object.keys(grid)) {
-    const raw = grid[cellId];
+    const rawValue = grid[cellId] as unknown;
+    const raw = typeof rawValue === 'string' ? rawValue : rawValue == null ? '' : String(rawValue);
     if (!raw) continue;
     if (raw.startsWith('=')) {
       const cacheKey = `${sheetKey}!${cellId}`;
@@ -3033,7 +3040,7 @@ export function computeSheetValues(
       } else {
         const visited = new Set<string>([cacheKey]);
         const evaluated = evaluateScalarInternal(raw, grid, {
-          sheetsByName,
+          sheetsByName: effectiveSheetsByName,
           visited,
           cache,
           currentSheetName: sheetKey,
@@ -3143,6 +3150,7 @@ export function formatDisplayValue(value: string, format?: CellFormat): string {
 
   const num = parseSpreadsheetNumber(trimmed);
   if (num === null || !Number.isFinite(num)) return value;
+  const currencySymbol = format.currencySymbol || '$';
 
   if (format.numberFormat === 'scientific') {
     const expDecimals = hasDecimals ? Math.max(0, Math.min(10, format.decimals as number)) : 2;
@@ -3156,8 +3164,8 @@ export function formatDisplayValue(value: string, format?: CellFormat): string {
     const [accInt, accDec] = accFixed.split('.');
     const accCommas = accInt.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
     const accBody = accDec !== undefined ? `${accCommas}.${accDec}` : accCommas;
-    if (num === 0) return `$${accBody}`;
-    return num < 0 ? `($${accBody})` : `$${accBody}`;
+    if (num === 0) return `${currencySymbol}${accBody}`;
+    return num < 0 ? `(${currencySymbol}${accBody})` : `${currencySymbol}${accBody}`;
   }
 
   const decimals =
@@ -3177,7 +3185,7 @@ export function formatDisplayValue(value: string, format?: CellFormat): string {
     const [intPart, decPart] = fixed.split('.');
     const withCommas = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
     const formatted = decPart !== undefined ? `${withCommas}.${decPart}` : withCommas;
-    return displayNum < 0 ? `-$${formatted}` : `$${formatted}`;
+    return displayNum < 0 ? `-${currencySymbol}${formatted}` : `${currencySymbol}${formatted}`;
   }
 
   if (format.numberFormat === 'percent') {
