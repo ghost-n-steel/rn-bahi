@@ -41,6 +41,12 @@ import {
   parseSpreadsheetNumber,
 } from './formulaEngine';
 import {
+  adjustMergedCellsForDeleteCols,
+  adjustMergedCellsForDeleteRows,
+  adjustMergedCellsForInsertCols,
+  adjustMergedCellsForInsertRows,
+  adjustMergedCellsForMoveCols,
+  adjustMergedCellsForMoveRows,
   buildClipboardPayload,
   ClipboardPayload,
   ColumnStats,
@@ -48,6 +54,7 @@ import {
   computeColumnStats,
   deleteColsInGrid,
   deleteRowsInGrid,
+  dropMergedCellsIntersecting,
   insertColsInGrid,
   insertRowsInGrid,
   moveColsInGrid,
@@ -298,6 +305,210 @@ function isCellInBounds(
     p.row >= bounds.minRow &&
     p.row <= bounds.maxRow
   );
+}
+
+type SheetRangeBounds = { minCol: number; maxCol: number; minRow: number; maxRow: number };
+
+function formatBoundsLabel(b: SheetRangeBounds): string {
+  const tl = `${colIndexToLetter(b.minCol)}${b.minRow}`;
+  const br = `${colIndexToLetter(b.maxCol)}${b.maxRow}`;
+  return tl === br ? tl : `${tl}:${br}`;
+}
+
+/** Insert: indexes >= at move down/right; a range containing the insert point expands. */
+function shiftBoundsForInsert(b: SheetRangeBounds, axis: 'row' | 'col', at: number, count: number): SheetRangeBounds {
+  if (axis === 'row') {
+    return {
+      ...b,
+      minRow: b.minRow >= at ? b.minRow + count : b.minRow,
+      maxRow: b.maxRow >= at ? b.maxRow + count : b.maxRow,
+    };
+  }
+  return {
+    ...b,
+    minCol: b.minCol >= at ? b.minCol + count : b.minCol,
+    maxCol: b.maxCol >= at ? b.maxCol + count : b.maxCol,
+  };
+}
+
+/** Delete [at, at+count): indexes after shift back; range fully inside deletion -> null. */
+function shiftBoundsForDelete(b: SheetRangeBounds, axis: 'row' | 'col', at: number, count: number): SheetRangeBounds | null {
+  const mapMin = (v: number) => (v < at ? v : v >= at + count ? v - count : at);
+  const mapMax = (v: number) => (v < at ? v : v >= at + count ? v - count : at - 1);
+  if (axis === 'row') {
+    const minRow = mapMin(b.minRow);
+    const maxRow = mapMax(b.maxRow);
+    return maxRow < minRow ? null : { ...b, minRow, maxRow };
+  }
+  const minCol = mapMin(b.minCol);
+  const maxCol = mapMax(b.maxCol);
+  return maxCol < minCol ? null : { ...b, minCol, maxCol };
+}
+
+function shiftRangeLabelForInsert(label: string, axis: 'row' | 'col', at: number, count: number): string {
+  const b = parseRangeLabel(label);
+  return b ? formatBoundsLabel(shiftBoundsForInsert(b, axis, at, count)) : label;
+}
+
+function shiftRangeLabelForDelete(label: string, axis: 'row' | 'col', at: number, count: number): string | null {
+  const b = parseRangeLabel(label);
+  if (!b) return label;
+  const nb = shiftBoundsForDelete(b, axis, at, count);
+  return nb ? formatBoundsLabel(nb) : null;
+}
+
+/** Map one index through a block move, mirroring moveRowsInGrid/moveColsInGrid semantics. */
+function mapIndexForMove(idx: number, start: number, count: number, dest: number, minIdx: number, total: number): number {
+  const avail = Math.max(1, total + minIdx - start);
+  const safeCount = Math.max(1, Math.min(avail, total, Math.floor(count) || 1));
+  const maxStart = Math.max(minIdx, minIdx + total - safeCount);
+  const clampedDest = Math.max(minIdx, Math.min(maxStart, dest));
+  const end = start + safeCount - 1;
+  if (clampedDest === start) return idx;
+  if (idx >= start && idx <= end) return clampedDest + (idx - start);
+  if (clampedDest < start) {
+    if (idx >= clampedDest && idx < start) return idx + safeCount;
+  } else {
+    const shiftEnd = clampedDest + safeCount - 1;
+    if (idx > end && idx <= shiftEnd) return idx - safeCount;
+  }
+  return idx;
+}
+
+function shiftSheetMetaInsert(sheet: SheetData, axis: 'row' | 'col', at: number, count: number): Partial<SheetData> {
+  // Note: mergedCells are adjusted separately via adjustMergedCellsFor* in gridOperations.
+  const out: Partial<SheetData> = {};
+  if (sheet.conditionalFormats && sheet.conditionalFormats.length > 0) {
+    out.conditionalFormats = sheet.conditionalFormats.map((r) => ({
+      ...r,
+      range: shiftRangeLabelForInsert(r.range, axis, at, count),
+    }));
+  }
+  if (sheet.dataValidations && Object.keys(sheet.dataValidations).length > 0) {
+    const next: Record<string, CellValidation> = {};
+    for (const [cellId, v] of Object.entries(sheet.dataValidations)) {
+      const p = parseCellId(cellId);
+      if (!p) { next[cellId] = v; continue; }
+      next[axis === 'row' ? `${p.col}${p.row >= at ? p.row + count : p.row}` : `${colIndexToLetter(p.colIndex >= at ? p.colIndex + count : p.colIndex)}${p.row}`] = v;
+    }
+    out.dataValidations = next;
+  }
+  if (axis === 'col' && sheet.filterState && sheet.filterState.colIndex >= at) {
+    out.filterState = { ...sheet.filterState, colIndex: sheet.filterState.colIndex + count };
+  }
+  return out;
+}
+
+function shiftSheetMetaDelete(sheet: SheetData, axis: 'row' | 'col', at: number, count: number): Partial<SheetData> {
+  // Note: mergedCells are adjusted separately via adjustMergedCellsFor* in gridOperations.
+  const out: Partial<SheetData> = {};
+  if (sheet.conditionalFormats && sheet.conditionalFormats.length > 0) {
+    out.conditionalFormats = sheet.conditionalFormats
+      .map((r) => {
+        const nr = shiftRangeLabelForDelete(r.range, axis, at, count);
+        return nr ? { ...r, range: nr } : null;
+      })
+      .filter(Boolean) as ConditionalFormatRule[];
+  }
+  if (sheet.dataValidations && Object.keys(sheet.dataValidations).length > 0) {
+    const next: Record<string, CellValidation> = {};
+    for (const [cellId, v] of Object.entries(sheet.dataValidations)) {
+      const p = parseCellId(cellId);
+      if (!p) { next[cellId] = v; continue; }
+      if (axis === 'row') {
+        if (p.row >= at && p.row < at + count) continue;
+        next[`${p.col}${p.row >= at + count ? p.row - count : p.row}`] = v;
+      } else {
+        if (p.colIndex >= at && p.colIndex < at + count) continue;
+        next[`${colIndexToLetter(p.colIndex >= at + count ? p.colIndex - count : p.colIndex)}${p.row}`] = v;
+      }
+    }
+    out.dataValidations = next;
+  }
+  if (axis === 'col' && sheet.filterState) {
+    const fc = sheet.filterState.colIndex;
+    if (fc >= at && fc < at + count) out.filterState = null;
+    else if (fc >= at + count) out.filterState = { ...sheet.filterState, colIndex: fc - count };
+  }
+  return out;
+}
+
+function shiftSheetMetaMove(
+  sheet: SheetData,
+  axis: 'row' | 'col',
+  start: number,
+  count: number,
+  dest: number,
+  total: number,
+): Partial<SheetData> {
+  const minIdx = axis === 'row' ? 1 : 0;
+  const avail = Math.max(1, total + minIdx - start);
+  const safeCount = Math.max(1, Math.min(avail, total, Math.floor(count) || 1));
+  const blockEnd = start + safeCount - 1;
+  const out: Partial<SheetData> = {};
+
+  const remapBounds = (b: SheetRangeBounds): SheetRangeBounds | null => {
+    const lo = axis === 'row' ? b.minRow : b.minCol;
+    const hi = axis === 'row' ? b.maxRow : b.maxCol;
+    const loIn = lo >= start && lo <= blockEnd;
+    const hiIn = hi >= start && hi <= blockEnd;
+    if (loIn !== hiIn) return null; // partially moved: drop merge/rule rather than distort it
+    const nLo = mapIndexForMove(lo, start, count, dest, minIdx, total);
+    const nHi = mapIndexForMove(hi, start, count, dest, minIdx, total);
+    const nMin = Math.min(nLo, nHi);
+    const nMax = Math.max(nLo, nHi);
+    return axis === 'row' ? { ...b, minRow: nMin, maxRow: nMax } : { ...b, minCol: nMin, maxCol: nMax };
+  };
+
+  // Note: mergedCells are adjusted separately via adjustMergedCellsFor* in gridOperations.
+  if (sheet.conditionalFormats && sheet.conditionalFormats.length > 0) {
+    out.conditionalFormats = sheet.conditionalFormats
+      .map((r) => {
+        const b = parseRangeLabel(r.range);
+        if (!b) return r;
+        const nb = remapBounds(b);
+        return nb ? { ...r, range: formatBoundsLabel(nb) } : null;
+      })
+      .filter(Boolean) as ConditionalFormatRule[];
+  }
+  if (sheet.dataValidations && Object.keys(sheet.dataValidations).length > 0) {
+    const next: Record<string, CellValidation> = {};
+    for (const [cellId, v] of Object.entries(sheet.dataValidations)) {
+      const p = parseCellId(cellId);
+      if (!p) { next[cellId] = v; continue; }
+      if (axis === 'row') {
+        next[`${p.col}${mapIndexForMove(p.row, start, count, dest, 1, total)}`] = v;
+      } else {
+        next[`${colIndexToLetter(mapIndexForMove(p.colIndex, start, count, dest, 0, total))}${p.row}`] = v;
+      }
+    }
+    out.dataValidations = next;
+  }
+  if (axis === 'col' && sheet.filterState) {
+    out.filterState = {
+      ...sheet.filterState,
+      colIndex: mapIndexForMove(sheet.filterState.colIndex, start, count, dest, 0, total),
+    };
+  }
+  return out;
+}
+
+/** Shift a defined-name reference if it points at `sheetName` (or is unqualified). */
+function shiftNamedRangeRef(
+  ref: string,
+  sheetName: string | undefined,
+  transform: (b: SheetRangeBounds) => SheetRangeBounds | null,
+): string {
+  const bang = ref.lastIndexOf('!');
+  const prefix = bang >= 0 ? ref.slice(0, bang + 1) : '';
+  if (bang >= 0 && sheetName) {
+    const sheetPart = ref.slice(0, bang).replace(/^'|'$/g, '').replace(/''/g, "'");
+    if (sheetPart.toLowerCase() !== sheetName.toLowerCase()) return ref;
+  }
+  const b = parseRangeLabel(ref);
+  if (!b) return ref;
+  const nb = transform(b);
+  return nb ? prefix + formatBoundsLabel(nb) : '#REF!';
 }
 
 /** Returns an error message when `value` breaks the validation rule, or null when valid. Empty is always valid. */
@@ -1687,7 +1898,7 @@ const GridRow = memo(
     const slicedCols = colLetters.slice(visibleColStart, visibleColEnd + 1);
 
     return (
-      <View style={styles.row}>
+      <View style={[styles.row, { height: cellHeight }]}>
         {leftSpacerWidth > 0 && <View style={{ width: leftSpacerWidth, height: cellHeight }} />}
         {slicedCols.map((col, offsetIdx) => {
           const colIdx = visibleColStart + offsetIdx;
@@ -2254,8 +2465,30 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         const base = sheetRowHeights?.[i + 1];
         arr[i] = typeof base === 'number' && base > 0 ? Math.round(base * zoomScale) : scaledCellHeight;
       }
+      // Wrapped cells grow their row unless an explicit height is set,
+      // so wrapped text no longer spills over the rows below.
+      if (formats) {
+        for (const [cellId, fmt] of Object.entries(formats)) {
+          if (!fmt?.wrapText) continue;
+          const parsed = parseCellId(cellId);
+          if (!parsed) continue;
+          if (typeof sheetRowHeights?.[parsed.row] === 'number') continue;
+          const text = data?.[cellId] ?? '';
+          if (!text || text.startsWith('=')) continue;
+          const colW = scaledColWidths[parsed.colIndex] ?? scaledCellWidth;
+          const fontPx = Math.max(9, Math.round(((fmt.fontSize ?? 12) * 1.3) * zoomScale));
+          const charsPerLine = Math.max(4, Math.floor((colW - 16) / (fontPx * 0.5)));
+          let lines = 0;
+          for (const seg of String(text).split('\n')) {
+            lines += Math.max(1, Math.ceil(seg.length / charsPerLine));
+          }
+          const needed = Math.min(scaledCellHeight * 12, Math.ceil(lines * fontPx * 1.35) + 8);
+          const idx = parsed.row - 1;
+          if (idx >= 0 && idx < arr.length && needed > arr[idx]) arr[idx] = needed;
+        }
+      }
       return arr;
-    }, [currentRows, sheetRowHeights, zoomScale, scaledCellHeight]);
+    }, [currentRows, sheetRowHeights, zoomScale, scaledCellHeight, formats, data, scaledColWidths, scaledCellWidth]);
 
     const rowOffsets = useMemo(() => {
       const offs = new Array<number>(currentRows + 1);
@@ -3618,6 +3851,15 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             formats: res.formats,
             rowCount: res.rowCount,
             colCount: res.colCount,
+            mergedCells: dropMergedCellsIntersecting(s.mergedCells, [
+              sourceBounds,
+              {
+                minCol: destCol,
+                maxCol: destCol + (sourceBounds.maxCol - sourceBounds.minCol),
+                minRow: destRow,
+                maxRow: destRow + (sourceBounds.maxRow - sourceBounds.minRow),
+              },
+            ]),
             selectedCell: res.newSelectedCell,
             selectionEnd: res.newSelectionEnd,
           };
@@ -3626,10 +3868,29 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       [readOnly, commitPendingEdits, updateActiveSheet, rows, defaultColCount]
     );
 
+    const shiftNamedRangesWith = useCallback((fn: (ref: string, sheetName?: string) => string) => {
+      const cur = namedRangesRef.current;
+      if (!cur || Object.keys(cur).length === 0) return;
+      const sheetName = sheetsRef.current.find((s) => s.id === activeSheetIdRef.current)?.name;
+      const next: Record<string, string> = {};
+      let changed = false;
+      for (const [k, v] of Object.entries(cur)) {
+        const nv = fn(v, sheetName);
+        next[k] = nv;
+        if (nv !== v) changed = true;
+      }
+      if (changed) {
+        namedRangesRef.current = next;
+        setNamedRanges(next);
+        pendingSaveRef.current = true;
+      }
+    }, []);
+
     const commitRowBlockMove = useCallback(
       (startRow: number, count: number, destRow: number) => {
         if (readOnly) return;
         commitPendingEdits();
+        let movedDest = destRow;
         updateActiveSheet((s) => {
           const totalR = s.rowCount ?? rows;
           const totalC = s.colCount ?? defaultColCount;
@@ -3643,6 +3904,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             s.rowHeights,
             s.name
           );
+          movedDest = res.newStartRow;
           const lastCol = colIndexToLetter(totalC - 1);
           const newEndRow = res.newStartRow + count - 1;
           return {
@@ -3650,10 +3912,27 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             data: res.data,
             formats: res.formats,
             rowHeights: res.rowHeights,
+            mergedCells: adjustMergedCellsForMoveRows(
+              s.mergedCells,
+              startRow,
+              count,
+              destRow,
+              totalR
+            ),
+            ...shiftSheetMetaMove(s, 'row', startRow, count, res.newStartRow, totalR),
             selectedCell: `A${res.newStartRow}`,
             selectionEnd: `${lastCol}${newEndRow}`,
           };
         }, true);
+        shiftNamedRangesWith((ref, sheetName) =>
+          shiftNamedRangeRef(ref, sheetName, (b) => {
+            const totalR2 =
+              sheetsRef.current.find((x) => x.id === activeSheetIdRef.current)?.rowCount ?? rows;
+            const lo = mapIndexForMove(b.minRow, startRow, count, movedDest, 1, totalR2);
+            const hi = mapIndexForMove(b.maxRow, startRow, count, movedDest, 1, totalR2);
+            return { ...b, minRow: Math.min(lo, hi), maxRow: Math.max(lo, hi) };
+          }),
+        );
       },
       [readOnly, commitPendingEdits, updateActiveSheet, rows, defaultColCount]
     );
@@ -3662,6 +3941,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       (startCol: number, count: number, destCol: number) => {
         if (readOnly) return;
         commitPendingEdits();
+        let movedDestCol = destCol;
         updateActiveSheet((s) => {
           const totalR = s.rowCount ?? rows;
           const totalC = s.colCount ?? defaultColCount;
@@ -3675,6 +3955,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             s.colWidths,
             s.name
           );
+          movedDestCol = res.newStartCol;
           const startL = colIndexToLetter(res.newStartCol);
           const endL = colIndexToLetter(res.newStartCol + count - 1);
           return {
@@ -3682,10 +3963,28 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             data: res.data,
             formats: res.formats,
             colWidths: res.colWidths,
+            mergedCells: adjustMergedCellsForMoveCols(
+              s.mergedCells,
+              startCol,
+              count,
+              destCol,
+              totalC
+            ),
+            ...shiftSheetMetaMove(s, 'col', startCol, count, res.newStartCol, totalC),
             selectedCell: `${startL}1`,
             selectionEnd: `${endL}${totalR}`,
           };
         }, true);
+        shiftNamedRangesWith((ref, sheetName) =>
+          shiftNamedRangeRef(ref, sheetName, (b) => {
+            const totalC2 =
+              sheetsRef.current.find((x) => x.id === activeSheetIdRef.current)?.colCount ??
+              defaultColCount;
+            const lo = mapIndexForMove(b.minCol, startCol, count, movedDestCol, 0, totalC2);
+            const hi = mapIndexForMove(b.maxCol, startCol, count, movedDestCol, 0, totalC2);
+            return { ...b, minCol: Math.min(lo, hi), maxCol: Math.max(lo, hi) };
+          }),
+        );
       },
       [readOnly, commitPendingEdits, updateActiveSheet, rows, defaultColCount]
     );
@@ -3886,9 +4185,17 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             s.rowHeights,
             s.name
           );
-          return { ...s, ...res };
+          return {
+            ...s,
+            ...res,
+            mergedCells: adjustMergedCellsForInsertRows(s.mergedCells, atRow1Based, n),
+            ...shiftSheetMetaInsert(s, 'row', atRow1Based, n),
+          };
         }, true);
         applyCrossSheetRefShift(targetId, 'row', atRow1Based, n);
+        shiftNamedRangesWith((ref, sheetName) =>
+          shiftNamedRangeRef(ref, sheetName, (b) => shiftBoundsForInsert(b, 'row', atRow1Based, n)),
+        );
       },
       [readOnly, commitPendingEdits, updateActiveSheet, rows, applyCrossSheetRefShift]
     );
@@ -3917,11 +4224,23 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           return {
             ...s,
             ...res,
+            mergedCells: adjustMergedCellsForDeleteRows(
+              s.mergedCells,
+              startRow1Based,
+              Math.max(1, totalR - res.rowCount)
+            ),
+            ...shiftSheetMetaDelete(s, 'row', startRow1Based, Math.max(1, totalR - res.rowCount)),
             selectedCell: `${col}${safeRow}`,
             selectionEnd: undefined,
           };
         }, true);
-        if (actualDelta < 0) applyCrossSheetRefShift(targetId, 'row', startRow1Based, actualDelta);
+        if (actualDelta < 0) {
+          applyCrossSheetRefShift(targetId, 'row', startRow1Based, actualDelta);
+          const delCount = -actualDelta;
+          shiftNamedRangesWith((ref, sheetName) =>
+            shiftNamedRangeRef(ref, sheetName, (b) => shiftBoundsForDelete(b, 'row', startRow1Based, delCount)),
+          );
+        }
       },
       [readOnly, commitPendingEdits, updateActiveSheet, rows, selectedParsed, applyCrossSheetRefShift]
     );
@@ -3942,9 +4261,17 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             s.colWidths,
             s.name
           );
-          return { ...s, ...res };
+          return {
+            ...s,
+            ...res,
+            mergedCells: adjustMergedCellsForInsertCols(s.mergedCells, atCol0Based, n),
+            ...shiftSheetMetaInsert(s, 'col', atCol0Based, n),
+          };
         }, true);
         applyCrossSheetRefShift(targetId, 'col', atCol0Based, n);
+        shiftNamedRangesWith((ref, sheetName) =>
+          shiftNamedRangeRef(ref, sheetName, (b) => shiftBoundsForInsert(b, 'col', atCol0Based, n)),
+        );
       },
       [readOnly, commitPendingEdits, updateActiveSheet, defaultColCount, applyCrossSheetRefShift]
     );
@@ -3973,11 +4300,23 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           return {
             ...s,
             ...res,
+            mergedCells: adjustMergedCellsForDeleteCols(
+              s.mergedCells,
+              startCol0Based,
+              Math.max(1, totalC - res.colCount)
+            ),
+            ...shiftSheetMetaDelete(s, 'col', startCol0Based, Math.max(1, totalC - res.colCount)),
             selectedCell: `${safeCol}${row}`,
             selectionEnd: undefined,
           };
         }, true);
-        if (actualDelta < 0) applyCrossSheetRefShift(targetId, 'col', startCol0Based, actualDelta);
+        if (actualDelta < 0) {
+          applyCrossSheetRefShift(targetId, 'col', startCol0Based, actualDelta);
+          const delCount = -actualDelta;
+          shiftNamedRangesWith((ref, sheetName) =>
+            shiftNamedRangeRef(ref, sheetName, (b) => shiftBoundsForDelete(b, 'col', startCol0Based, delCount)),
+          );
+        }
       },
       [readOnly, commitPendingEdits, updateActiveSheet, defaultColCount, selectedParsed, applyCrossSheetRefShift]
     );
@@ -4002,7 +4341,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             rowHeights: s.rowHeights,
             sheetName: s.name,
           });
-          return { ...s, ...sorted };
+          // Sorting reorders rows/cells, which would strand merges on wrong content — clear them (like Excel).
+          return { ...s, ...sorted, mergedCells: undefined, dataValidations: undefined };
         }, true);
       },
       [readOnly, commitPendingEdits, updateActiveSheet, computedValues]

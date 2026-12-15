@@ -27,11 +27,18 @@ export {
   resolveTokens,
 } from './formulaEngine';
 export {
+  adjustMergedCellsForDeleteCols,
+  adjustMergedCellsForDeleteRows,
+  adjustMergedCellsForInsertCols,
+  adjustMergedCellsForInsertRows,
+  adjustMergedCellsForMoveCols,
+  adjustMergedCellsForMoveRows,
   buildClipboardPayload,
   computeAutofillGrid,
   computeColumnStats,
   deleteColsInGrid,
   deleteRowsInGrid,
+  dropMergedCellsIntersecting,
   insertColsInGrid,
   insertRowsInGrid,
   moveColsInGrid,

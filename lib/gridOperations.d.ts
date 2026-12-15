@@ -1,4 +1,4 @@
-import { CellFormat, CellFormatMap, CellGrid, SheetData } from './types';
+import { CellFormat, CellFormatMap, CellGrid, MergedRange, SheetData } from './types';
 export interface RangeBounds {
     minCol: number;
     maxCol: number;
@@ -107,6 +107,14 @@ export declare function sortSheetByColumn(data: CellGrid, formats: CellFormatMap
     formats: CellFormatMap;
     rowHeights?: Record<number, number>;
 };
+export declare function adjustMergedCellsForInsertRows(merged: MergedRange[] | undefined, atRow1Based: number, count: number): MergedRange[] | undefined;
+export declare function adjustMergedCellsForDeleteRows(merged: MergedRange[] | undefined, startRow1Based: number, count: number): MergedRange[] | undefined;
+export declare function adjustMergedCellsForInsertCols(merged: MergedRange[] | undefined, atCol0Based: number, count: number): MergedRange[] | undefined;
+export declare function adjustMergedCellsForDeleteCols(merged: MergedRange[] | undefined, startCol0Based: number, count: number): MergedRange[] | undefined;
+export declare function adjustMergedCellsForMoveRows(merged: MergedRange[] | undefined, startRow1Based: number, count: number, destRow1Based: number, totalRows: number): MergedRange[] | undefined;
+export declare function adjustMergedCellsForMoveCols(merged: MergedRange[] | undefined, startCol0Based: number, count: number, destCol0Based: number, totalCols: number): MergedRange[] | undefined;
+/** Drop merges intersecting any of the given bounds (used by cell-range moves). */
+export declare function dropMergedCellsIntersecting(merged: MergedRange[] | undefined, boundsList: RangeBounds[]): MergedRange[] | undefined;
 export declare function buildClipboardPayload(bounds: RangeBounds, data: CellGrid, computedValues: Record<string, string>, formats: CellFormatMap, isCut?: boolean): ClipboardPayload | null;
 export declare function payloadToTSV(payload: ClipboardPayload): string;
 export declare function parseTSVToGrid(text: string): string[][];

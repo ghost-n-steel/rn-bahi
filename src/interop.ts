@@ -1111,6 +1111,12 @@ interface BahiXlsxSheetMeta {
   colWidths?: Record<number, number>;
   rowHeights?: Record<number, number>;
   tabColor?: string;
+  mergedCells?: MergedRange[];
+  freezeRows?: number;
+  filterState?: SheetFilterState | null;
+  conditionalFormats?: ConditionalFormatRule[];
+  dataValidations?: Record<string, CellValidation>;
+  sheetProtection?: SheetProtection;
 }
 
 export function serializeWorkbookXLSX(
@@ -1214,18 +1220,46 @@ export function serializeWorkbookXLSX(
       if (rowsArr.length > 0) ws['!rows'] = rowsArr;
     }
 
+    if (sheet.mergedCells && sheet.mergedCells.length > 0) {
+      const merges: XLSX.Range[] = [];
+      for (const m of sheet.mergedCells) {
+        const s = parseCellId(m.start);
+        const e = parseCellId(m.end);
+        if (!s || !e) continue;
+        merges.push({
+          s: { r: Math.min(s.row, e.row) - 1, c: Math.min(s.colIndex, e.colIndex) },
+          e: { r: Math.max(s.row, e.row) - 1, c: Math.max(s.colIndex, e.colIndex) },
+        });
+      }
+      if (merges.length > 0) ws['!merges'] = merges;
+    }
+
     const safeName = sanitizeExcelSheetName(sheet.name, usedNames, idx + 1);
     metaBySheetName[safeName] = {
       formats: sheet.formats && Object.keys(sheet.formats).length > 0 ? sheet.formats : undefined,
       colWidths: sheet.colWidths,
       rowHeights: sheet.rowHeights,
       tabColor: sheet.tabColor,
+      mergedCells:
+        sheet.mergedCells && sheet.mergedCells.length > 0 ? sheet.mergedCells : undefined,
+      freezeRows: sheet.freezeRows,
+      filterState: sheet.filterState ?? undefined,
+      conditionalFormats:
+        sheet.conditionalFormats && sheet.conditionalFormats.length > 0
+          ? sheet.conditionalFormats
+          : undefined,
+      dataValidations:
+        sheet.dataValidations && Object.keys(sheet.dataValidations).length > 0
+          ? sheet.dataValidations
+          : undefined,
+      sheetProtection: sheet.sheetProtection,
     };
     XLSX.utils.book_append_sheet(wb, ws, safeName);
   });
 
   try {
-    const serializedMeta = JSON.stringify(metaBySheetName);
+    // Percent-encode so multibyte symbols (₹ etc.) survive SheetJS custom-property encoding.
+    const serializedMeta = encodeURIComponent(JSON.stringify(metaBySheetName));
     if (serializedMeta.length <= 250000) {
       wb.Custprops = { ...(wb.Custprops || {}), __bahi_meta__: serializedMeta };
     }
@@ -1264,8 +1298,12 @@ export function parseWorkbookXLSX(
   let customMeta: Record<string, BahiXlsxSheetMeta> = {};
   try {
     const rawMeta = (wb.Custprops as Record<string, any> | undefined)?.__bahi_meta__;
-    if (typeof rawMeta === 'string' && rawMeta.startsWith('{')) {
-      customMeta = JSON.parse(rawMeta);
+    if (typeof rawMeta === 'string' && (rawMeta.startsWith('{') || rawMeta.startsWith('%7B'))) {
+      try {
+        customMeta = JSON.parse(decodeURIComponent(rawMeta));
+      } catch (_) {
+        customMeta = JSON.parse(rawMeta);
+      }
     }
   } catch (_) {}
 
@@ -1338,7 +1376,10 @@ export function parseWorkbookXLSX(
               if (nf.includes('%')) {
                 formats[bahiId] = { numberFormat: 'percent' };
               } else if (nf.includes('$') || /[£€₹¥]/.test(nf)) {
-                formats[bahiId] = { numberFormat: 'currency' };
+                formats[bahiId] = {
+                  numberFormat: 'currency',
+                  currencySymbol: nf.match(/[$€£₹¥]/)?.[0] || '$',
+                };
               } else if (nf.includes('0.0') || nf.includes('#,##0')) {
                 formats[bahiId] = { numberFormat: 'number' };
               }
@@ -1374,6 +1415,22 @@ export function parseWorkbookXLSX(
       if (Object.keys(rhMap).length > 0) rowHeights = rhMap;
     }
 
+    let mergedCells: MergedRange[] | undefined;
+    if (Array.isArray(ws?.['!merges']) && ws['!merges'].length > 0) {
+      mergedCells = [];
+      for (const mg of ws['!merges'] as XLSX.Range[]) {
+        if (!mg || !mg.s || !mg.e) continue;
+        mergedCells.push({
+          start: XLSX.utils.encode_cell({ r: mg.s.r, c: mg.s.c }),
+          end: XLSX.utils.encode_cell({ r: mg.e.r, c: mg.e.c }),
+        });
+      }
+      if (mergedCells.length === 0) mergedCells = undefined;
+    }
+    if (!mergedCells && meta?.mergedCells) {
+      mergedCells = normalizeMergedRanges(meta.mergedCells);
+    }
+
     return {
       name: sheetName,
       data,
@@ -1383,6 +1440,12 @@ export function parseWorkbookXLSX(
       colWidths,
       rowHeights,
       tabColor: meta?.tabColor,
+      mergedCells,
+      freezeRows: meta?.freezeRows,
+      filterState: meta?.filterState ?? undefined,
+      conditionalFormats: meta?.conditionalFormats,
+      dataValidations: meta?.dataValidations,
+      sheetProtection: meta?.sheetProtection,
     };
   });
 

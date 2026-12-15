@@ -7,7 +7,7 @@ import {
   parseCellId,
   parseSpreadsheetNumber,
 } from './formulaEngine';
-import { CellFormat, CellFormatMap, CellGrid, SheetData } from './types';
+import { CellFormat, CellFormatMap, CellGrid, MergedRange, SheetData } from './types';
 
 export interface RangeBounds {
   minCol: number;
@@ -1331,6 +1331,192 @@ export function sortSheetByColumn(
   });
 
   return { data: nextData, formats: nextFormats, rowHeights: nextRowHeights };
+}
+
+// --- Merged-range adjustment for structural edits ---
+// Insert/delete/move operations must keep merges glued to their content:
+// ranges below the edit shift, ranges spanning the edit expand/shrink, and
+// ranges fully deleted are dropped.
+
+function mergedBounds(m: MergedRange): RangeBounds | null {
+  const s = parseCellId(m.start);
+  const e = parseCellId(m.end);
+  if (!s || !e) return null;
+  return {
+    minCol: Math.min(s.colIndex, e.colIndex),
+    maxCol: Math.max(s.colIndex, e.colIndex),
+    minRow: Math.min(s.row, e.row),
+    maxRow: Math.max(s.row, e.row),
+  };
+}
+
+function boundsToMerged(b: RangeBounds): MergedRange {
+  return {
+    start: `${colIndexToLetter(b.minCol)}${b.minRow}`,
+    end: `${colIndexToLetter(b.maxCol)}${b.maxRow}`,
+  };
+}
+
+export function adjustMergedCellsForInsertRows(
+  merged: MergedRange[] | undefined,
+  atRow1Based: number,
+  count: number
+): MergedRange[] | undefined {
+  if (!merged || merged.length === 0) return merged;
+  const n = Math.max(1, Math.floor(count));
+  const out: MergedRange[] = [];
+  for (const m of merged) {
+    const b = mergedBounds(m);
+    if (!b) { out.push(m); continue; }
+    if (b.maxRow < atRow1Based) out.push(m);
+    else if (b.minRow >= atRow1Based) out.push(boundsToMerged({ ...b, minRow: b.minRow + n, maxRow: b.maxRow + n }));
+    else out.push(boundsToMerged({ ...b, maxRow: b.maxRow + n }));
+  }
+  return out;
+}
+
+export function adjustMergedCellsForDeleteRows(
+  merged: MergedRange[] | undefined,
+  startRow1Based: number,
+  count: number
+): MergedRange[] | undefined {
+  if (!merged || merged.length === 0) return merged;
+  const n = Math.max(1, Math.floor(count));
+  const delEnd = startRow1Based + n - 1;
+  const out: MergedRange[] = [];
+  for (const m of merged) {
+    const b = mergedBounds(m);
+    if (!b) { out.push(m); continue; }
+    if (b.maxRow < startRow1Based) { out.push(m); continue; }
+    if (b.minRow > delEnd) { out.push(boundsToMerged({ ...b, minRow: b.minRow - n, maxRow: b.maxRow - n })); continue; }
+    const newMin = b.minRow < startRow1Based ? b.minRow : startRow1Based;
+    const newMax = b.maxRow > delEnd ? b.maxRow - n : startRow1Based - 1;
+    if (newMax >= newMin) out.push(boundsToMerged({ ...b, minRow: newMin, maxRow: newMax }));
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+export function adjustMergedCellsForInsertCols(
+  merged: MergedRange[] | undefined,
+  atCol0Based: number,
+  count: number
+): MergedRange[] | undefined {
+  if (!merged || merged.length === 0) return merged;
+  const n = Math.max(1, Math.floor(count));
+  const out: MergedRange[] = [];
+  for (const m of merged) {
+    const b = mergedBounds(m);
+    if (!b) { out.push(m); continue; }
+    if (b.maxCol < atCol0Based) out.push(m);
+    else if (b.minCol >= atCol0Based) out.push(boundsToMerged({ ...b, minCol: b.minCol + n, maxCol: b.maxCol + n }));
+    else out.push(boundsToMerged({ ...b, maxCol: b.maxCol + n }));
+  }
+  return out;
+}
+
+export function adjustMergedCellsForDeleteCols(
+  merged: MergedRange[] | undefined,
+  startCol0Based: number,
+  count: number
+): MergedRange[] | undefined {
+  if (!merged || merged.length === 0) return merged;
+  const n = Math.max(1, Math.floor(count));
+  const delEnd = startCol0Based + n - 1;
+  const out: MergedRange[] = [];
+  for (const m of merged) {
+    const b = mergedBounds(m);
+    if (!b) { out.push(m); continue; }
+    if (b.maxCol < startCol0Based) { out.push(m); continue; }
+    if (b.minCol > delEnd) { out.push(boundsToMerged({ ...b, minCol: b.minCol - n, maxCol: b.maxCol - n })); continue; }
+    const newMin = b.minCol < startCol0Based ? b.minCol : startCol0Based;
+    const newMax = b.maxCol > delEnd ? b.maxCol - n : startCol0Based - 1;
+    if (newMax >= newMin) out.push(boundsToMerged({ ...b, minCol: newMin, maxCol: newMax }));
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+export function adjustMergedCellsForMoveRows(
+  merged: MergedRange[] | undefined,
+  startRow1Based: number,
+  count: number,
+  destRow1Based: number,
+  totalRows: number
+): MergedRange[] | undefined {
+  if (!merged || merged.length === 0) return merged;
+  const safeCount = Math.max(1, Math.min(Math.max(1, totalRows - startRow1Based + 1), Math.floor(count)));
+  const maxStart = Math.max(1, totalRows - safeCount + 1);
+  const clampedDest = Math.max(1, Math.min(maxStart, destRow1Based));
+  if (clampedDest === startRow1Based) return merged;
+  const endRow = startRow1Based + safeCount - 1;
+  const mapRow = (r: number): number => {
+    if (r >= startRow1Based && r <= endRow) return clampedDest + (r - startRow1Based);
+    if (clampedDest < startRow1Based) {
+      if (r >= clampedDest && r < startRow1Based) return r + safeCount;
+    } else {
+      const shiftEnd = clampedDest + safeCount - 1;
+      if (r > endRow && r <= shiftEnd) return r - safeCount;
+    }
+    return r;
+  };
+  const out: MergedRange[] = [];
+  for (const m of merged) {
+    const b = mergedBounds(m);
+    if (!b) { out.push(m); continue; }
+    const r1 = mapRow(b.minRow);
+    const r2 = mapRow(b.maxRow);
+    out.push(boundsToMerged({ ...b, minRow: Math.min(r1, r2), maxRow: Math.max(r1, r2) }));
+  }
+  return out;
+}
+
+export function adjustMergedCellsForMoveCols(
+  merged: MergedRange[] | undefined,
+  startCol0Based: number,
+  count: number,
+  destCol0Based: number,
+  totalCols: number
+): MergedRange[] | undefined {
+  if (!merged || merged.length === 0) return merged;
+  const safeCount = Math.max(1, Math.min(Math.max(1, totalCols - startCol0Based), Math.floor(count)));
+  const maxStart = Math.max(0, totalCols - safeCount);
+  const clampedDest = Math.max(0, Math.min(maxStart, destCol0Based));
+  if (clampedDest === startCol0Based) return merged;
+  const endCol = startCol0Based + safeCount - 1;
+  const mapCol = (c: number): number => {
+    if (c >= startCol0Based && c <= endCol) return clampedDest + (c - startCol0Based);
+    if (clampedDest < startCol0Based) {
+      if (c >= clampedDest && c < startCol0Based) return c + safeCount;
+    } else {
+      const shiftEnd = clampedDest + safeCount - 1;
+      if (c > endCol && c <= shiftEnd) return c - safeCount;
+    }
+    return c;
+  };
+  const out: MergedRange[] = [];
+  for (const m of merged) {
+    const b = mergedBounds(m);
+    if (!b) { out.push(m); continue; }
+    const c1 = mapCol(b.minCol);
+    const c2 = mapCol(b.maxCol);
+    out.push(boundsToMerged({ ...b, minCol: Math.min(c1, c2), maxCol: Math.max(c1, c2) }));
+  }
+  return out;
+}
+
+/** Drop merges intersecting any of the given bounds (used by cell-range moves). */
+export function dropMergedCellsIntersecting(
+  merged: MergedRange[] | undefined,
+  boundsList: RangeBounds[]
+): MergedRange[] | undefined {
+  if (!merged || merged.length === 0) return merged;
+  const out = merged.filter((m) => {
+    const b = mergedBounds(m);
+    if (!b) return true;
+    return !boundsList.some(
+      (x) => !(b.maxCol < x.minCol || b.minCol > x.maxCol || b.maxRow < x.minRow || b.minRow > x.maxRow)
+    );
+  });
+  return out.length > 0 ? out : undefined;
 }
 
 export function buildClipboardPayload(
