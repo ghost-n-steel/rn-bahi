@@ -5296,6 +5296,17 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               rowHeights: imp.rowHeights ? { ...imp.rowHeights } : undefined,
               tabColor: imp.tabColor,
               mergedCells: imp.mergedCells && imp.mergedCells.length > 0 ? imp.mergedCells : undefined,
+              freezeRows: imp.freezeRows,
+              filterState: imp.filterState ?? undefined,
+              conditionalFormats:
+                imp.conditionalFormats && imp.conditionalFormats.length > 0
+                  ? imp.conditionalFormats
+                  : undefined,
+              dataValidations:
+                imp.dataValidations && Object.keys(imp.dataValidations).length > 0
+                  ? imp.dataValidations
+                  : undefined,
+              sheetProtection: imp.sheetProtection,
               selectedCell: 'A1',
             };
           });
@@ -5349,6 +5360,17 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               colCount: Math.max(defaultColCount, imp.colCount || 1),
               tabColor: imp.tabColor,
               mergedCells: imp.mergedCells && imp.mergedCells.length > 0 ? imp.mergedCells : undefined,
+              freezeRows: imp.freezeRows,
+              filterState: imp.filterState ?? undefined,
+              conditionalFormats:
+                imp.conditionalFormats && imp.conditionalFormats.length > 0
+                  ? imp.conditionalFormats
+                  : undefined,
+              dataValidations:
+                imp.dataValidations && Object.keys(imp.dataValidations).length > 0
+                  ? imp.dataValidations
+                  : undefined,
+              sheetProtection: imp.sheetProtection,
               selectedCell: 'A1',
             };
           });
@@ -5391,6 +5413,17 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             colCount: Math.max(defaultColCount, imp.colCount || 1),
             tabColor: imp.tabColor,
             mergedCells: imp.mergedCells && imp.mergedCells.length > 0 ? imp.mergedCells : undefined,
+            freezeRows: imp.freezeRows,
+            filterState: imp.filterState ?? undefined,
+            conditionalFormats:
+              imp.conditionalFormats && imp.conditionalFormats.length > 0
+                ? imp.conditionalFormats
+                : undefined,
+            dataValidations:
+              imp.dataValidations && Object.keys(imp.dataValidations).length > 0
+                ? imp.dataValidations
+                : undefined,
+            sheetProtection: imp.sheetProtection,
             selectedCell: 'A1',
           };
         });

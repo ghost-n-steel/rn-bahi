@@ -11,6 +11,9 @@ import {
   CellFormat,
   CellFormatMap,
   CellGrid,
+  CellValidation,
+  ConditionalFormatRule,
+  ConditionalOperator,
   ExportAOAOptions,
   ExportDelimitedOptions,
   ExportPDFOptions,
@@ -19,6 +22,8 @@ import {
   ImportSheetOptions,
   MergedRange,
   SheetData,
+  SheetFilterState,
+  SheetProtection,
   WorkbookExportData,
 } from './types';
 
@@ -34,6 +39,13 @@ export interface ParsedSheetResult {
     rowHeights?: Record<number, number>;
     tabColor?: string;
     mergedCells?: MergedRange[];
+    freezeRows?: number;
+    filterState?: SheetFilterState | null;
+    conditionalFormats?: ConditionalFormatRule[];
+    dataValidations?: Record<string, CellValidation>;
+    sheetProtection?: SheetProtection;
+    selectedCell?: string;
+    selectionEnd?: string;
   }>;
   activeSheetName?: string;
   detectedDelimiter?: string;
@@ -276,7 +288,8 @@ export function normalizeCellFormat(input: unknown): CellFormat {
     if (m.textDecoration.includes('line-through')) out.strikethrough = true;
   }
 
-  const align = m.align ?? m.textAlign;
+  const alignRaw = m.align ?? m.textAlign ?? m.horizontalAlign;
+  const align = alignRaw === 'centre' ? 'center' : alignRaw;
   if (align === 'left' || align === 'center' || align === 'right') out.align = align;
   if (typeof m.fontSize === 'number' && Number.isFinite(m.fontSize)) out.fontSize = m.fontSize;
 
@@ -286,21 +299,48 @@ export function normalizeCellFormat(input: unknown): CellFormat {
     return hit ? hit[0] : undefined;
   };
   let borderColor: string | undefined;
+  // Accept CSS-string borders ("1px solid #999"), booleans, and object-form
+  // borders ({ style: 'thin', color: '#999' } / { top: {...}, bottom: {...} }).
+  const applyBorderValue = (edgeKey: string, v: unknown) => {
+    if (typeof v === 'string') {
+      if (v.trim().toLowerCase() !== 'none' && v.trim() !== '') {
+        (out as any)[edgeKey] = true;
+        borderColor = hexOf(v) || borderColor;
+      }
+    } else if (v === true) {
+      (out as any)[edgeKey] = true;
+    } else if (v && typeof v === 'object') {
+      const vo: any = v as any;
+      if (typeof vo.style === 'string' && vo.style.toLowerCase() === 'none') return;
+      (out as any)[edgeKey] = true;
+      if (typeof vo.color === 'string') borderColor = vo.color;
+    }
+  };
   const edges = ['Top', 'Bottom', 'Left', 'Right'] as const;
   for (const edge of edges) {
-    const v = m[`border${edge}`];
-    if (typeof v === 'string' && v.trim().toLowerCase() !== 'none' && v.trim() !== '') {
-      out[`border${edge}`] = true;
-      borderColor = hexOf(v) || borderColor;
-    }
+    applyBorderValue(`border${edge}`, m[`border${edge}`]);
   }
-  if (typeof m.border === 'string' && m.border.trim().toLowerCase() !== 'none') {
+  if (typeof m.border === 'string' && m.border.trim().toLowerCase() !== 'none' && m.border.trim() !== '') {
     out.border = 'all';
     out.borderTop = true;
     out.borderBottom = true;
     out.borderLeft = true;
     out.borderRight = true;
     borderColor = hexOf(m.border) || borderColor;
+  } else if (m.border && typeof m.border === 'object') {
+    const bo: any = m.border as any;
+    const edgeKeys = ['top', 'bottom', 'left', 'right'] as const;
+    if (edgeKeys.some((e) => bo[e] !== undefined)) {
+      for (const e of edgeKeys) {
+        applyBorderValue(`border${e[0].toUpperCase()}${e.slice(1)}`, bo[e]);
+      }
+    } else {
+      // Uniform object: { style, color } applies to every edge.
+      applyBorderValue('borderTop', bo);
+      applyBorderValue('borderBottom', bo);
+      applyBorderValue('borderLeft', bo);
+      applyBorderValue('borderRight', bo);
+    }
   }
   if (borderColor && out.borderColor == null) out.borderColor = borderColor;
 
@@ -333,11 +373,140 @@ export function normalizeCellFormat(input: unknown): CellFormat {
   delete (out as any).fontStyle;
   delete (out as any).textDecoration;
   delete (out as any).textAlign;
+  delete (out as any).horizontalAlign;
+  if (out.border && typeof out.border === 'object') delete out.border;
   delete (out as any).verticalAlign;
   delete (out as any).style;
   delete (out as any).value;
   delete (out as any).v;
   return out;
+}
+
+/**
+ * Expand range-keyed formats (e.g. `{ 'B2:C7': {...} }`) into per-cell formats.
+ * Single-cell entries win over range entries for the same cell.
+ */
+export function expandRangeFormats(input: CellFormatMap): CellFormatMap {
+  const out: CellFormatMap = {};
+  const entries = Object.entries(input || {});
+  const apply = (cellId: string, fmt: CellFormat) => {
+    out[cellId] = { ...(out[cellId] || {}), ...fmt };
+  };
+  for (const [key, fmt] of entries) {
+    if (!key.includes(':') || !fmt || typeof fmt !== 'object') continue;
+    const normalized = normalizeCellFormat(fmt);
+    for (const rawCell of parseCellRange(key)) {
+      const parsed = parseCellId(rawCell.split('!').pop() || rawCell);
+      if (parsed) apply(parsed.cellId, normalized);
+    }
+  }
+  for (const [key, fmt] of entries) {
+    if (key.includes(':') || !fmt || typeof fmt !== 'object') continue;
+    const parsed = parseCellId(key);
+    apply(parsed ? parsed.cellId : key.toUpperCase(), normalizeCellFormat(fmt));
+  }
+  return out;
+}
+
+const CONDITIONAL_OPERATORS: Record<string, ConditionalOperator> = {
+  gt: 'gt', greater_than: 'gt', '>': 'gt',
+  gte: 'gte', greater_than_or_equal: 'gte', '>=': 'gte',
+  lt: 'lt', less_than: 'lt', '<': 'lt',
+  lte: 'lte', less_than_or_equal: 'lte', '<=': 'lte',
+  eq: 'eq', equal: 'eq', '=': 'eq',
+  between: 'between',
+  contains: 'contains',
+  duplicate: 'duplicate',
+};
+
+/**
+ * Convert foreign conditional-formatting rules to app `ConditionalFormatRule[]`.
+ * Handles doc-style `{ ruleType:'CELL_VALUE', operator:'LESS_THAN', values:[0],
+ * style:{ color, backgroundColor, bold } }` and app-shaped rules.
+ * `COLOR_SCALE` rules have no app equivalent and are skipped.
+ */
+export function normalizeConditionalFormats(raw: unknown): ConditionalFormatRule[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ConditionalFormatRule[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const it: any = item as any;
+    if (typeof it.ruleType === 'string' && it.ruleType.toUpperCase() === 'COLOR_SCALE') continue;
+    if (typeof it.range !== 'string' || !it.range.trim()) continue;
+    const opKey = String(it.operator ?? '').toLowerCase();
+    const operator = CONDITIONAL_OPERATORS[opKey] || CONDITIONAL_OPERATORS[String(it.operator ?? '')];
+    if (!operator) continue;
+    const styleObj: any = it.style && typeof it.style === 'object' ? it.style : {};
+    const value = it.value ?? (Array.isArray(it.values) ? it.values[0] : undefined);
+    const value2 = it.value2 ?? (Array.isArray(it.values) ? it.values[1] : undefined);
+    const range = it.range.split('!').pop()!.toUpperCase();
+    const rule: ConditionalFormatRule = {
+      id: typeof it.id === 'string' && it.id ? it.id : `cf-${out.length + 1}`,
+      range,
+      operator,
+    };
+    if (value !== undefined) rule.value = value;
+    if (value2 !== undefined) rule.value2 = value2;
+    const bgColor = it.bgColor ?? styleObj.backgroundColor;
+    const textColor = it.textColor ?? styleObj.color;
+    if (typeof bgColor === 'string') rule.bgColor = bgColor;
+    if (typeof textColor === 'string') rule.textColor = textColor;
+    if (it.bold === true || styleObj.bold === true || styleObj.fontWeight === 'bold') rule.bold = true;
+    out.push(rule);
+  }
+  return out;
+}
+
+const VALIDATION_TYPES: Record<string, CellValidation['type']> = {
+  list: 'list',
+  number: 'number',
+  date: 'date',
+  checkbox: 'checkbox',
+  textlength: 'textLength',
+  text_length: 'textLength',
+  text: 'textLength',
+};
+
+/** Convert foreign per-cell validations to app `Record<cellId, CellValidation>` (chip colors etc. dropped). */
+export function normalizeDataValidations(raw: unknown): Record<string, CellValidation> {
+  const out: Record<string, CellValidation> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!value || typeof value !== 'object') continue;
+    const parsed = parseCellId(key);
+    if (!parsed) continue;
+    const it: any = value as any;
+    const type = VALIDATION_TYPES[String(it.type ?? '').toLowerCase()];
+    if (!type) continue;
+    const validation: CellValidation = { type };
+    if (Array.isArray(it.options)) {
+      validation.options = it.options.map((o: unknown) => String(o));
+    }
+    if (typeof it.min === 'number') validation.min = it.min;
+    if (typeof it.max === 'number') validation.max = it.max;
+    out[parsed.cellId] = validation;
+  }
+  return out;
+}
+
+function normalizeFilterState(raw: unknown): SheetFilterState | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const it: any = raw as any;
+  if (typeof it.colIndex !== 'number' || it.colIndex < 0) return undefined;
+  return { colIndex: it.colIndex, text: typeof it.text === 'string' ? it.text : '' };
+}
+
+function normalizeSheetProtection(raw: unknown): SheetProtection | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const it: any = raw as any;
+  if (typeof it.locked !== 'boolean') return undefined;
+  const protection: SheetProtection = { locked: it.locked };
+  if (Array.isArray(it.allowedRanges)) {
+    protection.allowedRanges = it.allowedRanges
+      .filter((r: unknown) => typeof r === 'string')
+      .map((r: string) => r.split('!').pop()!.toUpperCase());
+  }
+  return protection;
 }
 
 /** Convert foreign merged-range payloads to app `MergedRange[]` (`{start, end}` cell ids). */
@@ -1247,6 +1416,24 @@ export function serializeWorkbookJSON(
       ...(s.mergedCells && s.mergedCells.length > 0
         ? { mergedCells: s.mergedCells.map((m) => ({ ...m })) }
         : {}),
+      ...(s.freezeRows ? { freezeRows: s.freezeRows } : {}),
+      ...(s.filterState ? { filterState: { ...s.filterState } } : {}),
+      ...(s.conditionalFormats && s.conditionalFormats.length > 0
+        ? { conditionalFormats: s.conditionalFormats.map((r) => ({ ...r })) }
+        : {}),
+      ...(s.dataValidations && Object.keys(s.dataValidations).length > 0
+        ? { dataValidations: { ...s.dataValidations } }
+        : {}),
+      ...(s.sheetProtection
+        ? {
+            sheetProtection: {
+              ...s.sheetProtection,
+              ...(s.sheetProtection.allowedRanges
+                ? { allowedRanges: [...s.sheetProtection.allowedRanges] }
+                : {}),
+            },
+          }
+        : {}),
       tabColor: s.tabColor,
       selectedCell: s.selectedCell,
       selectionEnd: s.selectionEnd,
@@ -1301,10 +1488,14 @@ export function parseWorkbookJSON(input: string | unknown): ParsedSheetResult {
         }
         const formats: CellFormatMap = { ...pendingDataFormats };
         if (s.formats && typeof s.formats === 'object') {
+          const explicitRaw: CellFormatMap = {};
           for (const [k, fmt] of Object.entries(s.formats)) {
             if (!fmt || typeof fmt !== 'object') continue;
-            const cellParsed = parseCellId(k);
-            formats[cellParsed ? cellParsed.cellId : k.toUpperCase()] = normalizeCellFormat(fmt);
+            explicitRaw[k] = fmt as CellFormat;
+          }
+          const expanded = expandRangeFormats(explicitRaw);
+          for (const [k, fmt] of Object.entries(expanded)) {
+            formats[k] = { ...(formats[k] || {}), ...fmt };
           }
         }
         const bounds = getPopulatedBounds(data, formats);
@@ -1320,6 +1511,22 @@ export function parseWorkbookJSON(input: string | unknown): ParsedSheetResult {
           mergedCells: normalizeMergedRanges(
             (s as any).mergedCells ?? (s as any).mergedRanges
           ),
+          freezeRows:
+            typeof (s as any).freezeRows === 'number' && (s as any).freezeRows > 0
+              ? (s as any).freezeRows
+              : undefined,
+          filterState: normalizeFilterState((s as any).filterState),
+          conditionalFormats: normalizeConditionalFormats((s as any).conditionalFormats),
+          dataValidations: normalizeDataValidations((s as any).dataValidations),
+          sheetProtection: normalizeSheetProtection((s as any).sheetProtection),
+          selectedCell:
+            typeof s.selectedCell === 'string' && parseCellId(s.selectedCell)
+              ? parseCellId(s.selectedCell)!.cellId
+              : undefined,
+          selectionEnd:
+            typeof s.selectionEnd === 'string' && parseCellId(s.selectionEnd)
+              ? parseCellId(s.selectionEnd)!.cellId
+              : undefined,
         };
       });
 

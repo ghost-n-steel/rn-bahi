@@ -1,4 +1,4 @@
-import { CellFormat, CellFormatMap, CellGrid, ExportAOAOptions, ExportDelimitedOptions, ExportPDFOptions, ExportXLSXOptions, ImportFormat, ImportSheetOptions, MergedRange, SheetData } from './types';
+import { CellFormat, CellFormatMap, CellGrid, CellValidation, ConditionalFormatRule, ExportAOAOptions, ExportDelimitedOptions, ExportPDFOptions, ExportXLSXOptions, ImportFormat, ImportSheetOptions, MergedRange, SheetData, SheetFilterState, SheetProtection } from './types';
 export interface ParsedSheetResult {
     format: ImportFormat;
     sheets: Array<{
@@ -11,6 +11,13 @@ export interface ParsedSheetResult {
         rowHeights?: Record<number, number>;
         tabColor?: string;
         mergedCells?: MergedRange[];
+        freezeRows?: number;
+        filterState?: SheetFilterState | null;
+        conditionalFormats?: ConditionalFormatRule[];
+        dataValidations?: Record<string, CellValidation>;
+        sheetProtection?: SheetProtection;
+        selectedCell?: string;
+        selectionEnd?: string;
     }>;
     activeSheetName?: string;
     detectedDelimiter?: string;
@@ -37,6 +44,20 @@ export declare function sheetToAOA(data: CellGrid, computedValues?: Record<strin
  * (solid/double/…) have no app equivalent and are dropped (edges still apply).
  */
 export declare function normalizeCellFormat(input: unknown): CellFormat;
+/**
+ * Expand range-keyed formats (e.g. `{ 'B2:C7': {...} }`) into per-cell formats.
+ * Single-cell entries win over range entries for the same cell.
+ */
+export declare function expandRangeFormats(input: CellFormatMap): CellFormatMap;
+/**
+ * Convert foreign conditional-formatting rules to app `ConditionalFormatRule[]`.
+ * Handles doc-style `{ ruleType:'CELL_VALUE', operator:'LESS_THAN', values:[0],
+ * style:{ color, backgroundColor, bold } }` and app-shaped rules.
+ * `COLOR_SCALE` rules have no app equivalent and are skipped.
+ */
+export declare function normalizeConditionalFormats(raw: unknown): ConditionalFormatRule[];
+/** Convert foreign per-cell validations to app `Record<cellId, CellValidation>` (chip colors etc. dropped). */
+export declare function normalizeDataValidations(raw: unknown): Record<string, CellValidation>;
 /** Convert foreign merged-range payloads to app `MergedRange[]` (`{start, end}` cell ids). */
 export declare function normalizeMergedRanges(raw: unknown): MergedRange[];
 export declare function aoaToCellGrid(rows: (string | number | boolean | null | undefined)[][], options?: {
