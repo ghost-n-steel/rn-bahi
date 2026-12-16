@@ -899,7 +899,7 @@ interface ColHeaderCellProps {
   onColMouseEnter: (colIndex: number) => void;
   onStartColResize: (colIndex: number, clientX: number) => void;
   onAutoFitCol: (colIndex: number) => void;
-  onOpenColMenu: (col: string, colIndex: number, clientX: number, clientY: number) => void;
+  onOpenColMenu: (col: string, colIndex: number, clientX: number, clientY: number, viaTouch?: boolean) => void;
 }
 
 const ColHeaderCell = memo(
@@ -993,7 +993,7 @@ const ColHeaderCell = memo(
             onContextMenu: (e: any) => {
               e?.preventDefault?.();
               e?.stopPropagation?.();
-              onOpenColMenu(col, colIndex, e?.clientX ?? 200, e?.clientY ?? 140);
+              onOpenColMenu(col, colIndex, e?.clientX ?? 200, e?.clientY ?? 140, e?.button === 0);
             },
           }
         : {};
@@ -1001,7 +1001,7 @@ const ColHeaderCell = memo(
     return (
       <Pressable
         onPress={(e: any) => onPressCol(col, Boolean(e?.nativeEvent?.shiftKey))}
-        onLongPress={() => onOpenColMenu(col, colIndex, 100, 140)}
+        onLongPress={() => onOpenColMenu(col, colIndex, 100, 140, true)}
         style={[
           styles.colHeaderCell,
           {
@@ -1106,7 +1106,7 @@ interface RowHeaderCellProps {
   onRowMouseEnter: (rowNum: number) => void;
   onStartRowResize: (rowNum: number, clientY: number) => void;
   onResetRowHeight: (rowNum: number) => void;
-  onOpenRowMenu: (rowNum: number, clientX: number, clientY: number) => void;
+  onOpenRowMenu: (rowNum: number, clientX: number, clientY: number, viaTouch?: boolean) => void;
 }
 
 const RowHeaderCell = memo(
@@ -1195,7 +1195,7 @@ const RowHeaderCell = memo(
             onContextMenu: (e: any) => {
               e?.preventDefault?.();
               e?.stopPropagation?.();
-              onOpenRowMenu(rowNum, e?.clientX ?? 80, e?.clientY ?? 200);
+              onOpenRowMenu(rowNum, e?.clientX ?? 80, e?.clientY ?? 200, e?.button === 0);
             },
           }
         : {};
@@ -1203,7 +1203,7 @@ const RowHeaderCell = memo(
     return (
       <Pressable
         onPress={(e: any) => onPressRow(rowNum, Boolean(e?.nativeEvent?.shiftKey))}
-        onLongPress={() => onOpenRowMenu(rowNum, 80, 200)}
+        onLongPress={() => onOpenRowMenu(rowNum, 80, 200, true)}
         style={[
           styles.rowHeaderCell,
           {
@@ -1303,7 +1303,7 @@ interface GridCellProps {
   onCellMouseEnter: (cellId: string) => void;
   onStartFillHandle: (cellId: string) => void;
   onCellTouchHoldStart: (cellId: string, point?: { pageX?: number; pageY?: number; clientX?: number; clientY?: number }) => void;
-  onOpenCellContextMenu: (cellId: string, clientX: number, clientY: number) => void;
+  onOpenCellContextMenu: (cellId: string, clientX: number, clientY: number, viaTouch?: boolean) => void;
   onChangeInline: (text: string) => void;
   onInlineKeyAction: (key: string, shiftKey: boolean) => void;
   onBlurInline: () => void;
@@ -1463,7 +1463,7 @@ const GridCell = memo(
               if (isEditing) return;
               e?.preventDefault?.();
               e?.stopPropagation?.();
-              onOpenCellContextMenu(cellId, e?.clientX ?? 200, e?.clientY ?? 200);
+              onOpenCellContextMenu(cellId, e?.clientX ?? 200, e?.clientY ?? 200, e?.button === 0);
             },
           }
         : {};
@@ -1824,7 +1824,7 @@ interface GridRowProps {
   onCellMouseEnter: (cellId: string) => void;
   onStartFillHandle: (cellId: string) => void;
   onCellTouchHoldStart: (cellId: string, point?: { pageX?: number; pageY?: number; clientX?: number; clientY?: number }) => void;
-  onOpenCellContextMenu: (cellId: string, clientX: number, clientY: number) => void;
+  onOpenCellContextMenu: (cellId: string, clientX: number, clientY: number, viaTouch?: boolean) => void;
   onChangeInline: (text: string) => void;
   onInlineKeyAction: (key: string, shiftKey: boolean) => void;
   onBlurInline: () => void;
@@ -2382,6 +2382,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     const touchSelectingRef = useRef<boolean>(false);
     const sheetLongPressAtRef = useRef<number>(0);
     const menuOpenedAtRef = useRef<number>(0);
+    const menuOpenedViaTouchRef = useRef<boolean>(false);
     const lastMenuCellIdRef = useRef<string | null>(null);
     const touchAnchorRef = useRef<string | null>(null);
     const touchHoldPointRef = useRef<{ x: number; y: number } | null>(null);
@@ -4547,7 +4548,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       (cellId: string, shiftKey: boolean, startMove: boolean, clickCount = 1) => {
         // Compatibility mousedown right after a long-press release on this cell
         // must not dismiss the just-opened context menu.
-        if (Date.now() - menuOpenedAtRef.current < 800 && lastMenuCellIdRef.current === cellId) return;
+        if (menuOpenedViaTouchRef.current && Date.now() - menuOpenedAtRef.current < 800 && lastMenuCellIdRef.current === cellId) return;
         const st = stateRef.current;
         setContextMenu(null);
         if (st.activePopover !== 'none') setActivePopover('none');
@@ -4926,7 +4927,14 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       }
     }, []);
 
-    const handleGridTouchEnd = useCallback(() => {
+    const handleGridTouchEnd = useCallback((e: any) => {
+      // Prevent the compatibility mouse/click sequence after a touch-select or
+      // autofill drag: the just-opened context menu (from the long-press
+      // contextmenu event) sits under the release point and the compat click
+      // would otherwise activate its first item (e.g. Cut) and clear the cell.
+      if (touchSelectingRef.current || moveDragRef.current?.kind === 'autofill') {
+        if (e?.cancelable) e.preventDefault?.();
+      }
       if (moveDragRef.current && moveDragRef.current.kind === 'autofill') {
         const drag = moveDragRef.current;
         moveDragRef.current = null;
@@ -4975,13 +4983,14 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             targetCol: parsed.colIndex,
           });
           menuOpenedAtRef.current = Date.now();
+          menuOpenedViaTouchRef.current = true;
           lastMenuCellIdRef.current = anchor;
         }
       }
     }, []);
 
     const handleOpenCellContextMenu = useCallback(
-      (cellId: string, clientX: number, clientY: number) => {
+      (cellId: string, clientX: number, clientY: number, viaTouch?: boolean) => {
         const st = stateRef.current;
         st.commitPendingEdits();
         const parsed = parseCellId(cellId);
@@ -5007,16 +5016,18 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           targetCol: parsed.colIndex,
         });
         menuOpenedAtRef.current = Date.now();
+        menuOpenedViaTouchRef.current = !!viaTouch;
         lastMenuCellIdRef.current = cellId;
       },
       []
     );
 
     const handleOpenColMenu = useCallback(
-      (col: string, colIndex: number, clientX: number, clientY: number) => {
+      (col: string, colIndex: number, clientX: number, clientY: number, viaTouch?: boolean) => {
         // RN Web fires onPress after onLongPress on release; consume it so the
-        // header press doesn't immediately dismiss this menu.
-        suppressNextPressRef.current = true;
+        // header press doesn't immediately dismiss this menu. Touch only:
+        // desktop right-click must not poison the next header press.
+        if (viaTouch) suppressNextPressRef.current = true;
         const st = stateRef.current;
         st.commitPendingEdits();
         const b = st.selectionBounds;
@@ -5043,12 +5054,13 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           targetCol: colIndex,
         });
         menuOpenedAtRef.current = Date.now();
+        menuOpenedViaTouchRef.current = !!viaTouch;
       },
       []
     );
 
-    const handleOpenRowMenu = useCallback((rowNum: number, clientX: number, clientY: number) => {
-      suppressNextPressRef.current = true;
+    const handleOpenRowMenu = useCallback((rowNum: number, clientX: number, clientY: number, viaTouch?: boolean) => {
+      if (viaTouch) suppressNextPressRef.current = true;
       const st = stateRef.current;
       st.commitPendingEdits();
       const b = st.selectionBounds;
@@ -5077,6 +5089,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         targetCol: 0,
       });
       menuOpenedAtRef.current = Date.now();
+      menuOpenedViaTouchRef.current = !!viaTouch;
     }, []);
 
     const handlePressCell = useCallback((cellId: string, shiftKey: boolean) => {
@@ -5086,7 +5099,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       }
       // Compatibility press right after a long-press release on this cell must
       // not dismiss the just-opened context menu (or start an edit).
-      if (Date.now() - menuOpenedAtRef.current < 800 && lastMenuCellIdRef.current === cellId) {
+      if (menuOpenedViaTouchRef.current && Date.now() - menuOpenedAtRef.current < 800 && lastMenuCellIdRef.current === cellId) {
         return;
       }
       setContextMenu(null);
@@ -8250,11 +8263,18 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       let el: any =
         node && node.nodeType === 1 ? node : node?.current && node.current.nodeType === 1 ? node.current : null;
       // getNativeScrollRef may return the content container (not scrollable);
-      // walk up to the actual scroller so wheel/drag actually move it.
-      while (el && !(el.scrollWidth > el.clientWidth + 1) && el.parentElement) {
+      // walk up a couple of levels to the actual scroller. Never escape to
+      // <body>/<html> — that would hijack wheel scrolling for the whole page.
+      for (let i = 0; i < 3 && el; i++) {
+        const cs = globalThis.getComputedStyle?.(el);
+        if ((cs?.overflowX === 'auto' || cs?.overflowX === 'scroll') && el.scrollWidth > el.clientWidth + 1) break;
         el = el.parentElement;
       }
-      if (!el?.addEventListener) return;
+      const docEl = (globalThis as any).document?.documentElement;
+      const bodyEl = (globalThis as any).document?.body;
+      if (!el?.addEventListener || el === docEl || el === bodyEl) return;
+      const elCs = globalThis.getComputedStyle?.(el);
+      if (!((elCs?.overflowX === 'auto' || elCs?.overflowX === 'scroll') && el.scrollWidth > el.clientWidth + 1)) return;
       toolbarNativeAttachedRef.current = true;
 
       const onWheelNative = (e: WheelEvent) => {
@@ -10340,7 +10360,11 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             const closePopover = () => {
               // Ignore the compatibility click that follows a tab long-press
               // release (it lands on this backdrop and would dismiss instantly).
-              if (Date.now() - Math.max(sheetLongPressAtRef.current, menuOpenedAtRef.current) < 800) return;
+              if (
+                Date.now() - sheetLongPressAtRef.current < 800 ||
+                (menuOpenedViaTouchRef.current && Date.now() - menuOpenedAtRef.current < 800)
+              )
+                return;
               setShowSheetColorPicker(false);
               setImportOpenMenu('none');
               setStagedImportFile(null);
@@ -12583,7 +12607,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             animationType="fade"
             visible={true}
             onRequestClose={() => {
-              if (Date.now() - menuOpenedAtRef.current < 800) return;
+              if (menuOpenedViaTouchRef.current && Date.now() - menuOpenedAtRef.current < 800) return;
               setContextMenu(null);
             }}
           >
@@ -12595,7 +12619,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               onPress={() => {
                 // Compatibility click right after a long-press release lands on
                 // this backdrop; don't let it dismiss the just-opened menu.
-                if (Date.now() - menuOpenedAtRef.current < 800) return;
+                if (menuOpenedViaTouchRef.current && Date.now() - menuOpenedAtRef.current < 800) return;
                 setContextMenu(null);
                 focusGridContainer();
               }}
@@ -13006,6 +13030,9 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                           <TouchableOpacity
                             key={`item-${idx}`}
                             onPress={() => {
+                              // Ignore the compatibility click that follows a
+                              // long-press release (menu opened during the hold).
+                              if (menuOpenedViaTouchRef.current && Date.now() - menuOpenedAtRef.current < 800) return;
                               setContextMenu(null);
                               entry.onSelect();
                               focusGridContainer();
