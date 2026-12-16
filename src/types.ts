@@ -424,6 +424,8 @@ export interface BahiSpreadsheetProps {
   onOperation?: (operation: WorkbookOperation) => void;
   /** Container style */
   style?: StyleProp<ViewStyle>;
+  /** Optional extra bottom inset in pixels for edge-to-edge mobile navigation bars */
+  bottomInset?: number;
   /** Disable user edits */
   readOnly?: boolean;
   /** Theme mode ('light' | 'dark') */

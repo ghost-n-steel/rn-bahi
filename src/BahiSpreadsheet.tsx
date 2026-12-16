@@ -9,13 +9,17 @@ import React, {
   useState,
 } from 'react';
 import {
+  Dimensions,
   FlatList,
+  Keyboard,
   KeyboardAvoidingView,
   Linking,
   Modal,
+  PixelRatio,
   Platform,
   Pressable,
   ScrollView,
+  StatusBar,
   StyleSheet,
   Text,
   TextInput,
@@ -225,6 +229,46 @@ interface SelectionBounds {
   maxCol: number;
   minRow: number;
   maxRow: number;
+}
+
+function renderCellEdgeBars(
+  top: boolean,
+  bottom: boolean,
+  left: boolean,
+  right: boolean,
+  thickness: number,
+  color: string,
+  zIndex: number,
+) {
+  if (!top && !bottom && !left && !right) return null;
+  return (
+    <>
+      {top && (
+        <View
+          pointerEvents="none"
+          style={{ position: 'absolute', top: 0, left: 0, right: -1, height: thickness, backgroundColor: color, zIndex }}
+        />
+      )}
+      {bottom && (
+        <View
+          pointerEvents="none"
+          style={{ position: 'absolute', bottom: -1, left: 0, right: -1, height: thickness, backgroundColor: color, zIndex }}
+        />
+      )}
+      {left && (
+        <View
+          pointerEvents="none"
+          style={{ position: 'absolute', left: 0, top: 0, bottom: -1, width: thickness, backgroundColor: color, zIndex }}
+        />
+      )}
+      {right && (
+        <View
+          pointerEvents="none"
+          style={{ position: 'absolute', right: -1, top: 0, bottom: -1, width: thickness, backgroundColor: color, zIndex }}
+        />
+      )}
+    </>
+  );
 }
 
 // Bitmask flags for range border edges (avoids allocating objects per cell)
@@ -895,7 +939,12 @@ interface ColHeaderCellProps {
   isDropColTarget: boolean;
   palette: PaletteTheme;
   onPressCol: (col: string, shiftKey?: boolean) => void;
-  onColMouseDown: (colIndex: number, startMove: boolean, shiftKey?: boolean) => void;
+  onColMouseDown: (
+    colIndex: number,
+    startMove: boolean,
+    shiftKey?: boolean,
+    point?: { clientX?: number; clientY?: number }
+  ) => void;
   onColMouseEnter: (colIndex: number) => void;
   onStartColResize: (colIndex: number, clientX: number) => void;
   onAutoFitCol: (colIndex: number) => void;
@@ -984,11 +1033,14 @@ const ColHeaderCell = memo(
                 const inCaretArea = showCaret && x >= rect.width - caretW - 4 && y >= 2 && y <= rect.height - 2;
                 if (isActive && !inCaretArea && !e?.shiftKey) {
                   e?.preventDefault?.();
-                  onColMouseDown(colIndex, true, false);
+                  onColMouseDown(colIndex, true, false, { clientX: e?.clientX, clientY: e?.clientY });
                   return;
                 }
               }
-              onColMouseDown(colIndex, false, Boolean(e?.shiftKey));
+              onColMouseDown(colIndex, false, Boolean(e?.shiftKey), {
+                clientX: e?.clientX,
+                clientY: e?.clientY,
+              });
             },
             onContextMenu: (e: any) => {
               e?.preventDefault?.();
@@ -1010,20 +1062,40 @@ const ColHeaderCell = memo(
             backgroundColor: isActive ? palette.activeHeaderBg : palette.headerBg,
             borderColor: palette.gridBorder,
           },
-          isActive && {
-            borderBottomColor: palette.selectionBorder,
-            borderBottomWidth: 2,
-          },
-          isDropColTarget && {
-            borderLeftColor: palette.selectionBorder,
-            borderLeftWidth: 3,
-          },
           Platform.OS === 'web' && ({ outlineStyle: 'none', outlineWidth: 0 } as any),
           Platform.OS === 'web' && resizeHover && ({ cursor: 'col-resize' } as any),
           Platform.OS === 'web' && !resizeHover && grabHover && ({ cursor: 'grab' } as any),
         ]}
         {...webProps}
       >
+        {isActive && (
+          <View
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              left: 0,
+              right: 0,
+              bottom: 0,
+              height: 2,
+              backgroundColor: palette.selectionBorder,
+              zIndex: 10,
+            }}
+          />
+        )}
+        {isDropColTarget && (
+          <View
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              left: 0,
+              top: 0,
+              bottom: 0,
+              width: 3,
+              backgroundColor: palette.selectionBorder,
+              zIndex: 12,
+            }}
+          />
+        )}
         <Text
           numberOfLines={1}
           style={[
@@ -1102,7 +1174,12 @@ interface RowHeaderCellProps {
   isDropRowTarget: boolean;
   palette: PaletteTheme;
   onPressRow: (rowNum: number, shiftKey?: boolean) => void;
-  onRowMouseDown: (rowNum: number, startMove: boolean, shiftKey?: boolean) => void;
+  onRowMouseDown: (
+    rowNum: number,
+    startMove: boolean,
+    shiftKey?: boolean,
+    point?: { clientX?: number; clientY?: number }
+  ) => void;
   onRowMouseEnter: (rowNum: number) => void;
   onStartRowResize: (rowNum: number, clientY: number) => void;
   onResetRowHeight: (rowNum: number) => void;
@@ -1186,11 +1263,14 @@ const RowHeaderCell = memo(
                 const inCaretArea = showCaret && x >= rect.width - 18 && y >= 2 && y < rect.height - 5;
                 if (isActive && !inCaretArea && !e?.shiftKey) {
                   e?.preventDefault?.();
-                  onRowMouseDown(rowNum, true, false);
+                  onRowMouseDown(rowNum, true, false, { clientX: e?.clientX, clientY: e?.clientY });
                   return;
                 }
               }
-              onRowMouseDown(rowNum, false, Boolean(e?.shiftKey));
+              onRowMouseDown(rowNum, false, Boolean(e?.shiftKey), {
+                clientX: e?.clientX,
+                clientY: e?.clientY,
+              });
             },
             onContextMenu: (e: any) => {
               e?.preventDefault?.();
@@ -1212,22 +1292,44 @@ const RowHeaderCell = memo(
             backgroundColor: isActive ? palette.activeHeaderBg : palette.headerBg,
             borderColor: palette.gridBorder,
           },
-          isActive && {
-            borderRightColor: palette.selectionBorder,
-            borderRightWidth: 2,
-          },
-          isDropRowTarget && {
-            borderTopColor: palette.selectionBorder,
-            borderTopWidth: 2.5,
-          },
           Platform.OS === 'web' && ({ outlineStyle: 'none', outlineWidth: 0 } as any),
           Platform.OS === 'web' && resizeHover && ({ cursor: 'row-resize' } as any),
           Platform.OS === 'web' && !resizeHover && grabHover && ({ cursor: 'grab' } as any),
         ]}
         {...webProps}
       >
+        {isActive && (
+          <View
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              top: 0,
+              bottom: 0,
+              right: 0,
+              width: 2,
+              backgroundColor: palette.selectionBorder,
+              zIndex: 10,
+            }}
+          />
+        )}
+        {isDropRowTarget && (
+          <View
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              left: 0,
+              right: 0,
+              top: 0,
+              height: 2.5,
+              backgroundColor: palette.selectionBorder,
+              zIndex: 12,
+            }}
+          />
+        )}
         <Text
           numberOfLines={1}
+          adjustsFontSizeToFit={Platform.OS !== 'web'}
+          minimumFontScale={0.75}
           style={[
             styles.headerText,
             showCaret && { paddingRight: 13 },
@@ -1296,13 +1398,28 @@ interface GridCellProps {
   isAutofillTarget: boolean;
   isEditing: boolean;
   editingText: string;
+  stickyTextColor?: string | null;
+  isCompact?: boolean;
+  inlineInputRef?: React.RefObject<any>;
   zoomScale: number;
   palette: PaletteTheme;
   onPressCell: (cellId: string, shiftKey: boolean) => void;
-  onCellMouseDown: (cellId: string, shiftKey: boolean, startMove: boolean, clickCount?: number) => void;
+  onCellMouseDown: (
+    cellId: string,
+    shiftKey: boolean,
+    startMove: boolean,
+    clickCount?: number,
+    point?: { clientX?: number; clientY?: number }
+  ) => void;
   onCellMouseEnter: (cellId: string) => void;
-  onStartFillHandle: (cellId: string) => void;
-  onCellTouchHoldStart: (cellId: string, point?: { pageX?: number; pageY?: number; clientX?: number; clientY?: number }) => void;
+  onStartFillHandle: (
+    cellId: string,
+    point?: { pageX?: number; pageY?: number; clientX?: number; clientY?: number; locationX?: number; locationY?: number }
+  ) => void;
+  onCellTouchHoldStart: (
+    cellId: string,
+    point?: { pageX?: number; pageY?: number; clientX?: number; clientY?: number; locationX?: number; locationY?: number }
+  ) => void;
   onOpenCellContextMenu: (cellId: string, clientX: number, clientY: number, viaTouch?: boolean) => void;
   onChangeInline: (text: string) => void;
   onInlineKeyAction: (key: string, shiftKey: boolean) => void;
@@ -1331,6 +1448,9 @@ const GridCell = memo(
     isAutofillTarget,
     isEditing,
     editingText,
+    stickyTextColor,
+    isCompact = false,
+    inlineInputRef,
     zoomScale,
     palette,
     onPressCell,
@@ -1344,7 +1464,7 @@ const GridCell = memo(
     onBlurInline,
   }: GridCellProps) => {
     const [grabHover, setGrabHover] = useState(false);
-    const touchDownPosRef = useRef<{ x: number; y: number } | null>(null);
+    const touchDownPosRef = useRef<{ x: number; y: number; lx?: number; ly?: number } | null>(null);
     const touchMovedTooFarRef = useRef(false);
     const inlineComposingRef = useRef(false);
 
@@ -1364,10 +1484,9 @@ const GridCell = memo(
     const textAlign: TextAlign = cellFormat?.align || (isNumeric ? 'right' : 'left');
     const baseFontSize = cellFormat?.fontSize ?? 12;
     const scaledFontSize = Math.max(9, Math.round(baseFontSize * 1.3 * zoomScale));
-    // Inline editor input: >=16px on compact screens avoids iOS focus zoom.
-    const { width: gridWinWidth } = useWindowDimensions();
+    // Inline editor input: >=16px on compact web stops iOS Safari focus-zoom; native uses true scaled size so text fits cell height.
     const editorFontSize =
-      Platform.OS !== 'web' || gridWinWidth < 680 ? Math.max(16, scaledFontSize) : scaledFontSize;
+      Platform.OS === 'web' && isCompact ? Math.max(16, scaledFontSize) : scaledFontSize;
 
     const showRangeTint = isInRange && isMultiRange;
     const bgColor = cellFormat?.bgColor
@@ -1385,6 +1504,11 @@ const GridCell = memo(
           : isFormula
             ? palette.formulaText
             : palette.cellText;
+
+    const editorTextColor =
+      cellFormat?.textColor ||
+      (isEditing && stickyTextColor ? stickyTextColor : null) ||
+      palette.cellText;
 
     const decorationLine = [
       cellFormat?.strikethrough ? 'line-through' : null,
@@ -1453,7 +1577,10 @@ const GridCell = memo(
                   !readOnly &&
                   (isSelected || isInRange) &&
                   isPointerOnSelectionEdge(e, isSelected, rangeEdgeMask);
-                onCellMouseDown(cellId, Boolean(e?.shiftKey), startMove, e?.detail ?? 1);
+                onCellMouseDown(cellId, Boolean(e?.shiftKey), startMove, e?.detail ?? 1, {
+                  clientX: e?.clientX,
+                  clientY: e?.clientY,
+                });
               }
             },
             onMouseEnter: () => {
@@ -1478,7 +1605,12 @@ const GridCell = memo(
           touchMovedTooFarRef.current = false;
           const ne = e?.nativeEvent;
           if (ne && typeof ne.pageX === 'number' && typeof ne.pageY === 'number') {
-            touchDownPosRef.current = { x: ne.pageX, y: ne.pageY };
+            touchDownPosRef.current = {
+              x: ne.pageX,
+              y: ne.pageY,
+              lx: typeof ne.locationX === 'number' ? ne.locationX : undefined,
+              ly: typeof ne.locationY === 'number' ? ne.locationY : undefined,
+            };
           } else {
             touchDownPosRef.current = null;
           }
@@ -1496,7 +1628,22 @@ const GridCell = memo(
         }}
         onLongPress={(e: any) => {
           if (!isEditing && !touchMovedTooFarRef.current) {
-            onCellTouchHoldStart(cellId, e?.nativeEvent);
+            const ne = e?.nativeEvent;
+            const origin = touchDownPosRef.current;
+            const pt =
+              ne && typeof ne.pageX === 'number' && typeof ne.pageY === 'number'
+                ? {
+                    pageX: ne.pageX,
+                    pageY: ne.pageY,
+                    clientX: ne.clientX,
+                    clientY: ne.clientY,
+                    locationX: typeof ne.locationX === 'number' ? ne.locationX : origin?.lx,
+                    locationY: typeof ne.locationY === 'number' ? ne.locationY : origin?.ly,
+                  }
+                : origin
+                  ? { pageX: origin.x, pageY: origin.y, locationX: origin.lx, locationY: origin.ly }
+                  : undefined;
+            onCellTouchHoldStart(cellId, pt);
           }
         }}
         style={[
@@ -1505,30 +1652,11 @@ const GridCell = memo(
             width,
             height,
             backgroundColor: bgColor,
-            borderTopWidth: selTop ? 2 : customTop ? 1.5 : 0,
-            borderBottomWidth: selBottom ? 2 : customBottom ? 1.5 : 1,
-            borderLeftWidth: selLeft ? 2 : customLeft ? 1.5 : 0,
-            borderRightWidth: selRight ? 2 : customRight ? 1.5 : 1,
-            borderTopColor: selTop
-              ? palette.selectionBorder
-              : customTop
-                ? fmtBorderColor
-                : palette.gridBorder,
-            borderBottomColor: selBottom
-              ? palette.selectionBorder
-              : customBottom
-                ? fmtBorderColor
-                : palette.gridBorder,
-            borderLeftColor: selLeft
-              ? palette.selectionBorder
-              : customLeft
-                ? fmtBorderColor
-                : palette.gridBorder,
-            borderRightColor: selRight
-              ? palette.selectionBorder
-              : customRight
-                ? fmtBorderColor
-                : palette.gridBorder,
+            borderTopWidth: 0,
+            borderLeftWidth: 0,
+            borderBottomWidth: isMergedCovered ? 0 : 1,
+            borderRightWidth: isMergedCovered ? 0 : 1,
+            borderColor: palette.gridBorder,
             zIndex: isRangeCorner
               ? 25
               : isSelected && !isMultiRange
@@ -1539,41 +1667,23 @@ const GridCell = memo(
                     ? 5
                     : 1,
           },
-          isRangeCorner && {
+          (isSelected || isInRange || isRangeCorner || isMergedAnchor || hasCustomBorder) && {
             overflow: 'visible',
           },
           isMergedAnchor && {
-            overflow: 'visible',
             zIndex: 18,
           },
           isMergedCovered && {
             backgroundColor: 'transparent',
-            borderTopWidth: 0,
-            borderBottomWidth: 0,
-            borderLeftWidth: 0,
-            borderRightWidth: 0,
             zIndex: 0,
           },
-          isDropTarget && {
-            borderColor: palette.emeraldAccent,
-            borderWidth: 2,
-            borderStyle: 'dashed',
-            backgroundColor: palette.selectedRangeBg,
-            zIndex: 12,
-          },
-          isAutofillTarget && {
-            borderColor: palette.selectionBorder,
-            borderWidth: 2,
-            borderStyle: 'dashed',
-            backgroundColor: palette.selectedRangeBg,
+          (isDropTarget || isAutofillTarget) && {
             zIndex: 12,
           },
           !isSelected &&
             !isInRange &&
             collaborators &&
             collaborators.length > 0 && {
-              borderColor: collaborators[0].user.color || '#ec4899',
-              borderWidth: 2,
               zIndex: 14,
             },
           Platform.OS === 'web' && ({ outlineStyle: 'none', outlineWidth: 0 } as any),
@@ -1582,6 +1692,45 @@ const GridCell = memo(
         ]}
         {...webCellEvents}
       >
+        {!isMergedCovered &&
+          renderCellEdgeBars(customTop, customBottom, customLeft, customRight, 1.5, fmtBorderColor, 16)}
+        {!isMergedCovered &&
+          renderCellEdgeBars(selTop, selBottom, selLeft, selRight, 2, palette.selectionBorder, 22)}
+        {(isDropTarget || isAutofillTarget) && (
+          <View
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              right: -1,
+              bottom: -1,
+              borderWidth: 2,
+              borderStyle: 'dashed',
+              borderColor: isDropTarget ? palette.emeraldAccent : palette.selectionBorder,
+              backgroundColor: palette.selectedRangeBg,
+              zIndex: 12,
+            }}
+          />
+        )}
+        {!isSelected &&
+          !isInRange &&
+          collaborators &&
+          collaborators.length > 0 && (
+            <View
+              pointerEvents="none"
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                right: -1,
+                bottom: -1,
+                borderWidth: 2,
+                borderColor: collaborators[0].user.color || '#ec4899',
+                zIndex: 14,
+              }}
+            />
+          )}
         {showRangeTint && cellFormat?.bgColor && !isEditing ? (
           <View
             pointerEvents="none"
@@ -1626,9 +1775,11 @@ const GridCell = memo(
         ) : null}
         {isEditing ? (
           <TextInput
+            ref={inlineInputRef}
             autoFocus
             value={editingText}
             onChangeText={onChangeInline}
+            blurOnSubmit={Platform.OS === 'web'}
             {...(Platform.OS === 'web'
               ? ({
                   onCompositionStart: () => {
@@ -1671,14 +1822,15 @@ const GridCell = memo(
             style={[
               styles.inlineInput,
               {
-                color: palette.cellText,
+                color: editorTextColor,
                 fontSize: editorFontSize,
                 fontWeight: cellFormat?.bold ? '700' : '400',
                 fontStyle: cellFormat?.italic ? 'italic' : 'normal',
                 fontFamily: cellFormat?.fontFamily,
-                textDecorationLine: cellFormat?.underline ? 'underline' : 'none',
+                textDecorationLine: decorationLine || 'none',
                 textAlign,
               },
+              Platform.OS === 'android' && ({ textAlignVertical: 'center', includeFontPadding: false } as any),
               Platform.OS === 'web' && ({ outlineStyle: 'none' } as any),
             ]}
           />
@@ -1755,7 +1907,7 @@ const GridCell = memo(
             onPressIn={(e: any) => {
               e?.stopPropagation?.();
               if (Platform.OS !== 'web') {
-                onStartFillHandle(cellId);
+                onStartFillHandle(cellId, e?.nativeEvent);
               }
             }}
             {...(Platform.OS === 'web'
@@ -1764,7 +1916,7 @@ const GridCell = memo(
                     if (e?.button === 0) {
                       e?.preventDefault?.();
                       e?.stopPropagation?.();
-                      onStartFillHandle(cellId);
+                      onStartFillHandle(cellId, { clientX: e.clientX, clientY: e.clientY });
                     }
                   },
                 } as any)
@@ -1788,16 +1940,21 @@ GridCell.displayName = 'GridCell';
 
 // --- Memoized 2D-Virtualized Grid Row ---
 
+type MergedCellMeta = { covered: boolean; anchor: boolean; spanW: number; spanH: number };
+type ConditionalBoundEntry = { rule: ConditionalFormatRule; bounds: RangeBounds | null };
+const EMPTY_MERGED_INFO_MAP = new Map<string, MergedCellMeta>();
+const EMPTY_CONDITIONAL_BOUNDS: ConditionalBoundEntry[] = [];
+
 interface GridRowProps {
   rowNum: number;
   visibleColStart: number;
   visibleColEnd: number;
   colLetters: string[];
   colWidths: number[];
-  scaledRowHeights?: number[];
   showFormulas?: boolean;
-  conditionalFormats?: ConditionalFormatRule[];
-  mergedCells?: MergedRange[];
+  conditionalBounds: ConditionalBoundEntry[];
+  mergedInfoByCell: Map<string, MergedCellMeta>;
+  isCompact?: boolean;
   leftSpacerWidth: number;
   cellHeight: number;
   data: CellGrid;
@@ -1808,6 +1965,8 @@ interface GridRowProps {
   rangeCornerCol: number;
   editingCol: number;
   editingText: string;
+  stickyTextColor?: string | null;
+  inlineInputRef?: React.RefObject<any>;
   readOnly: boolean;
   collaboratorsByCell: Record<string, CollaboratorPresence[]>;
   rangeMinCol: number;
@@ -1820,10 +1979,22 @@ interface GridRowProps {
   zoomScale: number;
   palette: PaletteTheme;
   onPressCell: (cellId: string, shiftKey: boolean) => void;
-  onCellMouseDown: (cellId: string, shiftKey: boolean, startMove: boolean, clickCount?: number) => void;
+  onCellMouseDown: (
+    cellId: string,
+    shiftKey: boolean,
+    startMove: boolean,
+    clickCount?: number,
+    point?: { clientX?: number; clientY?: number }
+  ) => void;
   onCellMouseEnter: (cellId: string) => void;
-  onStartFillHandle: (cellId: string) => void;
-  onCellTouchHoldStart: (cellId: string, point?: { pageX?: number; pageY?: number; clientX?: number; clientY?: number }) => void;
+  onStartFillHandle: (
+    cellId: string,
+    point?: { pageX?: number; pageY?: number; clientX?: number; clientY?: number; locationX?: number; locationY?: number }
+  ) => void;
+  onCellTouchHoldStart: (
+    cellId: string,
+    point?: { pageX?: number; pageY?: number; clientX?: number; clientY?: number; locationX?: number; locationY?: number }
+  ) => void;
   onOpenCellContextMenu: (cellId: string, clientX: number, clientY: number, viaTouch?: boolean) => void;
   onChangeInline: (text: string) => void;
   onInlineKeyAction: (key: string, shiftKey: boolean) => void;
@@ -1837,10 +2008,10 @@ const GridRow = memo(
     visibleColEnd,
     colLetters,
     colWidths,
-    scaledRowHeights,
     showFormulas,
-    conditionalFormats,
-    mergedCells,
+    conditionalBounds,
+    mergedInfoByCell,
+    isCompact = false,
     leftSpacerWidth,
     cellHeight,
     data,
@@ -1851,6 +2022,8 @@ const GridRow = memo(
     rangeCornerCol,
     editingCol,
     editingText,
+    stickyTextColor,
+    inlineInputRef,
     readOnly,
     collaboratorsByCell,
     rangeMinCol,
@@ -1874,40 +2047,6 @@ const GridRow = memo(
   }: GridRowProps) => {
     const rowInRange = rangeMinCol !== -1;
 
-    // Precompute merged-cell info for this row (anchor spans + covered cells).
-    const mergedInfoByCell = new Map<
-      string,
-      { covered: boolean; anchor: boolean; spanW: number; spanH: number }
-    >();
-    if (mergedCells && mergedCells.length > 0) {
-      for (const m of mergedCells) {
-        const b = parseRangeLabel(`${m.start}:${m.end}`);
-        if (!b) continue;
-        let spanW = 0;
-        for (let c = b.minCol; c <= b.maxCol; c++) spanW += colWidths[c] ?? 108;
-        let spanH = 0;
-        for (let r = b.minRow; r <= b.maxRow; r++)
-          spanH += scaledRowHeights?.[r - 1] ?? cellHeight;
-        const anchorId = `${colIndexToLetter(b.minCol)}${b.minRow}`;
-        for (let c = b.minCol; c <= b.maxCol; c++) {
-          for (let r = b.minRow; r <= b.maxRow; r++) {
-            const id = `${colIndexToLetter(c)}${r}`;
-            mergedInfoByCell.set(id, {
-              covered: id !== anchorId,
-              anchor: id === anchorId,
-              spanW,
-              spanH,
-            });
-          }
-        }
-      }
-    }
-
-    const conditionalBounds = (conditionalFormats || []).map((rule) => ({
-      rule,
-      bounds: parseRangeLabel(rule.range),
-    }));
-
     const slicedCols = colLetters.slice(visibleColStart, visibleColEnd + 1);
 
     return (
@@ -1921,7 +2060,7 @@ const GridRow = memo(
           const compVal = computedValues[cellId] ?? rawVal;
           const baseFmt = formats[cellId];
           let fmt = baseFmt;
-          if (conditionalFormats && conditionalFormats.length > 0 && !showFormulas) {
+          if (conditionalBounds.length > 0 && !showFormulas) {
             for (const { rule, bounds: rb } of conditionalBounds) {
               if (!rb || !isCellInBounds(cellId, rb)) continue;
               let dupCount: number | undefined;
@@ -2006,6 +2145,9 @@ const GridRow = memo(
               isAutofillTarget={isAutofillTarget}
               isEditing={isEditing}
               editingText={isEditing ? editingText : ''}
+              stickyTextColor={isEditing ? stickyTextColor : null}
+              isCompact={isCompact}
+              inlineInputRef={isEditing ? inlineInputRef : undefined}
               zoomScale={zoomScale}
               palette={palette}
               onPressCell={onPressCell}
@@ -2026,6 +2168,416 @@ const GridRow = memo(
 );
 
 GridRow.displayName = 'GridRow';
+
+const snapLayoutPx = (v: number) =>
+  Platform.OS === 'web' ? Math.round(v) : PixelRatio.roundToNearestPixel(v);
+
+function findFirstGe(arr: number[], target: number): number {
+  let lo = 0;
+  let hi = arr.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (arr[mid] < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function findLastLe(arr: number[], target: number): number {
+  let lo = 0;
+  let hi = arr.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (arr[mid] <= target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo - 1;
+}
+
+export interface NameBoxFieldHandle {
+  setDragLabel: (label: string | null) => void;
+}
+
+interface NameBoxFieldProps {
+  selectionLabel: string;
+  isFocused: boolean;
+  isCompact: boolean;
+  palette: PaletteTheme;
+  onFocusChange: (focused: boolean) => void;
+  onSubmitAddress: (raw: string) => void;
+}
+
+/**
+ * Isolated Name Box input so drag-selection label updates re-render only this
+ * tiny field instead of the full spreadsheet component.
+ */
+const NameBoxField = memo(
+  forwardRef<NameBoxFieldHandle, NameBoxFieldProps>(
+    ({ selectionLabel, isFocused, isCompact, palette, onFocusChange, onSubmitAddress }, ref) => {
+      const [draftText, setDraftText] = useState<string>(selectionLabel);
+      const [dragLabel, setDragLabel] = useState<string | null>(null);
+
+      useImperativeHandle(
+        ref,
+        () => ({
+          setDragLabel: (next: string | null) => {
+            setDragLabel((prev) => (prev === next ? prev : next));
+          },
+        }),
+        []
+      );
+
+      const displayValue = isFocused ? draftText : (dragLabel ?? selectionLabel);
+      const charCount = displayValue?.length || 2;
+
+      return (
+        <View
+          style={[
+            styles.nameBoxContainer,
+            {
+              backgroundColor: 'transparent',
+              borderRightColor: palette.toolbarDivider,
+            },
+            isCompact && {
+              width: Math.max(
+                isFocused ? 76 : 58,
+                Math.min(112, charCount * (Platform.OS === 'web' ? 10 : 8.5) + 16)
+              ),
+              height: 24,
+            },
+          ]}
+        >
+          <TextInput
+            value={displayValue}
+            onChangeText={setDraftText}
+            onFocus={() => {
+              setDraftText(dragLabel ?? selectionLabel);
+              onFocusChange(true);
+            }}
+            onBlur={() => onSubmitAddress(draftText)}
+            onSubmitEditing={() => onSubmitAddress(draftText)}
+            autoCapitalize="characters"
+            autoCorrect={false}
+            style={[
+              styles.nameBoxInput,
+              { color: palette.cellText },
+              // 16px on compact web stops iOS Safari focus-zoom (inputs <16px zoom)
+              isCompact && Platform.OS === 'web' && { fontSize: 16 },
+              Platform.OS === 'android' &&
+                ({ textAlignVertical: 'center', includeFontPadding: false } as any),
+              Platform.OS === 'web' && ({ outlineStyle: 'none' } as any),
+            ]}
+          />
+        </View>
+      );
+    }
+  )
+);
+
+NameBoxField.displayName = 'NameBoxField';
+
+interface DragPreviewState {
+  mode: 'cell' | 'autofill' | 'row' | 'col';
+  anchorCol: number;
+  anchorRow: number;
+  focusCol: number;
+  focusRow: number;
+  autofillBounds?: RangeBounds | null;
+  pillText?: string | null;
+}
+
+interface DragSelectionOverlayHandle {
+  setPreview: (next: DragPreviewState | null, sx?: number, sy?: number) => void;
+  syncScroll: (sx: number, sy: number) => void;
+}
+
+interface DragSelectionOverlayProps {
+  colOffsets: number[];
+  rowOffsets: number[];
+  displayedRowNums: number[];
+  displayedOffsets: number[];
+  freezeCount: number;
+  frozenTotalHeight: number;
+  headerWidth: number;
+  colHeaderHeight: number;
+  gridWidth: number;
+  gridHeight: number;
+  palette: PaletteTheme;
+  accentColor: string;
+}
+
+/**
+ * Hardware-clipped overlay that renders live drag selection, header highlights,
+ * autofill previews, and selection badge at 60fps with zero grid row re-renders.
+ */
+const DragSelectionOverlay = memo(
+  forwardRef<DragSelectionOverlayHandle, DragSelectionOverlayProps>(
+    (
+      {
+        colOffsets,
+        rowOffsets,
+        displayedRowNums,
+        displayedOffsets,
+        freezeCount,
+        frozenTotalHeight,
+        headerWidth,
+        colHeaderHeight,
+        gridWidth,
+        gridHeight,
+        palette,
+        accentColor,
+      },
+      ref
+    ) => {
+      const [preview, setPreviewState] = useState<DragPreviewState | null>(null);
+      const [scrollPos, setScrollPos] = useState<{ sx: number; sy: number }>({ sx: 0, sy: 0 });
+      const activeRef = useRef(false);
+
+      useImperativeHandle(
+        ref,
+        () => ({
+          setPreview: (next, sx, sy) => {
+            activeRef.current = next !== null;
+            setPreviewState(next);
+            if (typeof sx === 'number' && typeof sy === 'number') {
+              setScrollPos((prev) => (prev.sx === sx && prev.sy === sy ? prev : { sx, sy }));
+            }
+          },
+          syncScroll: (sx, sy) => {
+            if (!activeRef.current) return;
+            setScrollPos((prev) =>
+              Math.abs(prev.sx - sx) < 0.5 && Math.abs(prev.sy - sy) < 0.5 ? prev : { sx, sy }
+            );
+          },
+        }),
+        []
+      );
+
+      if (!preview) return null;
+
+      const bodyHeight = Math.max(0, gridHeight - colHeaderHeight);
+      const minCol = Math.min(preview.anchorCol, preview.focusCol);
+      const maxCol = Math.max(preview.anchorCol, preview.focusCol);
+      const minRow = Math.min(preview.anchorRow, preview.focusRow);
+      const maxRow = Math.max(preview.anchorRow, preview.focusRow);
+
+      const x0 = colOffsets[minCol] ?? 0;
+      const x1 = colOffsets[maxCol + 1] ?? x0;
+      const relLeft = snapLayoutPx(x0 - scrollPos.sx);
+      const boxW = Math.max(2, snapLayoutPx(x1 - x0));
+
+      const computeVertSpan = (rMin: number, rMax: number) => {
+        const spansFrozenTop = rMin <= freezeCount && freezeCount > 0;
+        const spansFrozenOnly = rMax <= freezeCount && freezeCount > 0;
+
+        if (spansFrozenOnly) {
+          const t = snapLayoutPx(rowOffsets[rMin - 1] ?? 0);
+          const b = snapLayoutPx(rowOffsets[rMax] ?? t);
+          return {
+            clipTop: colHeaderHeight,
+            clipHeight: frozenTotalHeight,
+            relTop: t,
+            boxH: Math.max(2, b - t),
+          };
+        }
+
+        const iMin = findFirstGe(displayedRowNums, Math.max(rMin, freezeCount + 1));
+        const iMax = findLastLe(displayedRowNums, rMax);
+        if (iMin >= displayedRowNums.length || iMax < iMin) {
+          if (!spansFrozenTop) return null;
+          const t = snapLayoutPx(rowOffsets[rMin - 1] ?? 0);
+          const b = snapLayoutPx(frozenTotalHeight);
+          return {
+            clipTop: colHeaderHeight,
+            clipHeight: bodyHeight,
+            relTop: t,
+            boxH: Math.max(2, b - t),
+          };
+        }
+
+        const scrollBottomPx = frozenTotalHeight + displayedOffsets[iMax + 1] - scrollPos.sy;
+        if (spansFrozenTop) {
+          const t = snapLayoutPx(rowOffsets[rMin - 1] ?? 0);
+          const b = snapLayoutPx(Math.max(frozenTotalHeight, scrollBottomPx));
+          return {
+            clipTop: colHeaderHeight,
+            clipHeight: bodyHeight,
+            relTop: t,
+            boxH: Math.max(2, b - t),
+          };
+        }
+
+        const scrollTopPx = displayedOffsets[iMin] - scrollPos.sy;
+        const scrollBotRel = displayedOffsets[iMax + 1] - scrollPos.sy;
+        return {
+          clipTop: colHeaderHeight + frozenTotalHeight,
+          clipHeight: Math.max(0, bodyHeight - frozenTotalHeight),
+          relTop: snapLayoutPx(scrollTopPx),
+          boxH: Math.max(2, snapLayoutPx(scrollBotRel - scrollTopPx)),
+        };
+      };
+
+      const vSpan = computeVertSpan(minRow, maxRow);
+      const afBounds = preview.mode === 'autofill' ? preview.autofillBounds : null;
+      const afSpan = afBounds ? computeVertSpan(afBounds.minRow, afBounds.maxRow) : null;
+      const afX0 = afBounds ? (colOffsets[afBounds.minCol] ?? 0) : 0;
+      const afX1 = afBounds ? (colOffsets[afBounds.maxCol + 1] ?? afX0) : 0;
+      const afRelLeft = snapLayoutPx(afX0 - scrollPos.sx);
+      const afBoxW = Math.max(2, snapLayoutPx(afX1 - afX0));
+
+      return (
+        <View
+          pointerEvents="none"
+          style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 42 }}
+        >
+          {/* Column Header highlight strip */}
+          <View
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              left: headerWidth,
+              top: 0,
+              width: gridWidth,
+              height: colHeaderHeight,
+              overflow: 'hidden',
+            }}
+          >
+            <View
+              style={{
+                position: 'absolute',
+                left: relLeft,
+                top: 0,
+                width: boxW,
+                height: colHeaderHeight,
+                backgroundColor: palette.selectedRangeBg,
+                borderBottomWidth: 2,
+                borderBottomColor: palette.selectionBorder,
+              }}
+            />
+          </View>
+
+          {/* Row Header highlight strip */}
+          {vSpan && vSpan.clipHeight > 0 && (
+            <View
+              pointerEvents="none"
+              style={{
+                position: 'absolute',
+                left: 0,
+                top: vSpan.clipTop,
+                width: headerWidth,
+                height: vSpan.clipHeight,
+                overflow: 'hidden',
+              }}
+            >
+              <View
+                style={{
+                  position: 'absolute',
+                  left: 0,
+                  top: vSpan.relTop,
+                  width: headerWidth,
+                  height: vSpan.boxH,
+                  backgroundColor: palette.selectedRangeBg,
+                  borderRightWidth: 2,
+                  borderRightColor: palette.selectionBorder,
+                }}
+              />
+            </View>
+          )}
+
+          {/* Selection box clipped to the grid body */}
+          {vSpan && vSpan.clipHeight > 0 && (
+            <View
+              pointerEvents="none"
+              style={{
+                position: 'absolute',
+                left: headerWidth,
+                top: vSpan.clipTop,
+                width: gridWidth,
+                height: vSpan.clipHeight,
+                overflow: 'hidden',
+              }}
+            >
+              <View
+                style={{
+                  position: 'absolute',
+                  left: relLeft,
+                  top: vSpan.relTop,
+                  width: boxW,
+                  height: vSpan.boxH,
+                  backgroundColor: palette.selectedRangeBg,
+                  borderWidth: 2,
+                  borderStyle: 'solid',
+                  borderColor: palette.selectionBorder,
+                }}
+              />
+              {preview.mode !== 'autofill' && (
+                <View
+                  style={{
+                    position: 'absolute',
+                    left: relLeft + boxW - 5,
+                    top: vSpan.relTop + vSpan.boxH - 5,
+                    width: 9,
+                    height: 9,
+                    borderRadius: 2,
+                    backgroundColor: palette.selectionBorder,
+                    borderWidth: 1.5,
+                    borderColor: palette.cellBg,
+                  }}
+                />
+              )}
+            </View>
+          )}
+
+          {/* Autofill target dashed preview */}
+          {afSpan && afSpan.clipHeight > 0 && (
+            <View
+              pointerEvents="none"
+              style={{
+                position: 'absolute',
+                left: headerWidth,
+                top: afSpan.clipTop,
+                width: gridWidth,
+                height: afSpan.clipHeight,
+                overflow: 'hidden',
+              }}
+            >
+              <View
+                style={{
+                  position: 'absolute',
+                  left: afRelLeft,
+                  top: afSpan.relTop,
+                  width: afBoxW,
+                  height: afSpan.boxH,
+                  backgroundColor: palette.selectedRangeBg,
+                  borderWidth: 2,
+                  borderStyle: 'dashed',
+                  borderColor: palette.selectionBorder,
+                }}
+              />
+            </View>
+          )}
+
+          {/* Floating badge while dragging */}
+          {!!preview.pillText && (
+            <View
+              pointerEvents="none"
+              style={[
+                styles.touchSelectingPill,
+                { backgroundColor: palette.toolbarActiveBg, borderColor: accentColor },
+              ]}
+            >
+              <Text style={[styles.touchSelectingPillText, { color: palette.toolbarActiveText }]}>
+                {preview.pillText}
+              </Text>
+            </View>
+          )}
+        </View>
+      );
+    }
+  )
+);
+
+DragSelectionOverlay.displayName = 'DragSelectionOverlay';
 
 // --- Main Spreadsheet Component ---
 
@@ -2065,6 +2617,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       onPresenceChange,
       onOperation,
       style,
+      bottomInset,
       readOnly = false,
       theme,
       isDark,
@@ -2235,9 +2788,15 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     const [editingCell, setEditingCell] = useState<string | null>(null);
     const [inlineText, setInlineText] = useState<string>('');
     const [formulaDraft, setFormulaDraft] = useState<string | null>(null);
-    const [nameBoxText, setNameBoxText] = useState<string>('A1');
+    const nameBoxRef = useRef<NameBoxFieldHandle>(null);
+    const dragOverlayRef = useRef<DragSelectionOverlayHandle>(null);
+    const [isDragOverlayActive, setIsDragOverlayActive] = useState<boolean>(false);
     const [isNameBoxFocused, setIsNameBoxFocused] = useState<boolean>(false);
     const [isFormulaBarFocused, setIsFormulaBarFocused] = useState<boolean>(false);
+    const [stickyTextColor, setStickyTextColor] = useState<string | null>(null);
+    const stickyTextColorRef = useRef<string | null>(null);
+    const [keyboardHeight, setKeyboardHeight] = useState<number>(0);
+    const [containerBottom, setContainerBottom] = useState<number | null>(null);
 
     // Vicharhub-style collapsible Formulas Help banner & quick row adder
     const [showFormulasHelp, setShowFormulasHelp] = useState<boolean>(false);
@@ -2354,10 +2913,14 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       start: 0,
       end: Math.min(defaultColCount - 1, 16),
     });
+    const colWindowRef = useRef(colWindow);
+    colWindowRef.current = colWindow;
     const [rowWindow, setRowWindow] = useState<{ start: number; end: number }>({
       start: 0,
       end: Math.min(rows - 1, 36),
     });
+    const rowWindowRef = useRef(rowWindow);
+    rowWindowRef.current = rowWindow;
 
     // Refs
     const containerRef = useRef<any>(null);
@@ -2365,6 +2928,16 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     const rowHeaderScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
     const horizontalScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
     const formulaInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+    const inlineInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+    const isFormulaBarFocusedRef = useRef<boolean>(false);
+    const activePopoverRef = useRef(activePopover);
+    activePopoverRef.current = activePopover;
+    const toolModalRef = useRef(toolModal);
+    toolModalRef.current = toolModal;
+    const contextMenuRef = useRef(contextMenu);
+    contextMenuRef.current = contextMenu;
+    const suppressBlurExitRef = useRef<boolean>(false);
+    const pendingEditRestoreRef = useRef<null | { kind: 'inline' | 'formula'; cellId: string }>(null);
     const lastTapRef = useRef<{ cellId: string; time: number }>({ cellId: '', time: 0 });
     const inlineTextRef = useRef<string>('');
     const formulaDraftRef = useRef<string | null>(null);
@@ -2389,6 +2962,28 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     const touchDragMovedRef = useRef<boolean>(false);
     const gridRightPaneRef = useRef<any>(null);
     const gridPaneOriginRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+    const dragOverlayActiveRef = useRef<boolean>(false);
+    const activeSelectionDragRef = useRef<
+      | null
+      | {
+          kind: 'cell';
+          anchorCol: number;
+          anchorRow: number;
+          anchorId: string;
+          focusCol: number;
+          focusRow: number;
+          focusId: string;
+          moved: boolean;
+          formulaMode: boolean;
+        }
+      | { kind: 'row'; anchorRow: number; focusRow: number; moved: boolean }
+      | { kind: 'col'; anchorCol: number; focusCol: number; moved: boolean }
+    >(null);
+    const dragPointerRef = useRef<{ px: number; py: number } | null>(null);
+    const dragStartPointerRef = useRef<{ px: number; py: number } | null>(null);
+    const dragMoveRafRef = useRef<number | null>(null);
+    const autoScrollRafRef = useRef<number | null>(null);
+    const autoScrollLastTsRef = useRef<number>(0);
     const handleWebKeyDownRef = useRef<(e: any) => void>(() => {});
     const moveDragRef = useRef<
       | null
@@ -2448,9 +3043,9 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     const formats = activeSheet.formats;
 
     const zoomScale = zoom / 100;
-    const scaledCellWidth = Math.round(cellWidth * zoomScale);
-    const scaledCellHeight = Math.round(cellHeight * zoomScale);
-    const scaledHeaderWidth = Math.round(headerWidth * zoomScale);
+    const scaledCellWidth = snapLayoutPx(cellWidth * zoomScale);
+    const scaledCellHeight = snapLayoutPx(cellHeight * zoomScale);
+    const scaledHeaderWidth = snapLayoutPx(headerWidth * zoomScale);
     const scaledCellWidthRef = useRef<number>(scaledCellWidth);
     const scaledCellHeightRef = useRef<number>(scaledCellHeight);
     scaledCellWidthRef.current = scaledCellWidth;
@@ -2463,7 +3058,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       const arr = new Array<number>(currentCols);
       for (let i = 0; i < currentCols; i++) {
         const base = sheetColWidths?.[i];
-        arr[i] = typeof base === 'number' && base > 0 ? Math.round(base * zoomScale) : scaledCellWidth;
+        arr[i] = typeof base === 'number' && base > 0 ? snapLayoutPx(base * zoomScale) : scaledCellWidth;
       }
       return arr;
     }, [currentCols, sheetColWidths, zoomScale, scaledCellWidth]);
@@ -2481,7 +3076,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       const arr = new Array<number>(currentRows);
       for (let i = 0; i < currentRows; i++) {
         const base = sheetRowHeights?.[i + 1];
-        arr[i] = typeof base === 'number' && base > 0 ? Math.round(base * zoomScale) : scaledCellHeight;
+        arr[i] = typeof base === 'number' && base > 0 ? snapLayoutPx(base * zoomScale) : scaledCellHeight;
       }
       // Wrapped cells grow their row unless an explicit height is set,
       // so wrapped text no longer spills over the rows below.
@@ -2669,62 +3264,63 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
       const onMouseMove = (e: any) => {
         const drag = moveDragRef.current;
-        if (!drag) return;
-        const st = stateRef.current;
+        if (drag) {
+          const st = stateRef.current;
 
-        if (drag.kind === 'col-resize') {
-          const z = st.zoomScale || 1;
-          const nextW = Math.round(
-            Math.max(44, Math.min(640, drag.startWidth + (e.clientX - drag.startX) / z))
-          );
-          if (nextW !== drag.currentWidth) {
-            drag.currentWidth = nextW;
-          }
-          const colStart = st.colOffsets[drag.colIndex] ?? 0;
-          const pos = Math.max(20, colStart + Math.round(drag.currentWidth * z) - scrollXRef.current);
-          setResizeGuide({ kind: 'col', pos, sizePx: drag.currentWidth });
-        } else if (drag.kind === 'row-resize') {
-          const z = st.zoomScale || 1;
-          const nextH = Math.round(
-            Math.max(24, Math.min(320, drag.startHeight + (e.clientY - drag.startY) / z))
-          );
-          if (nextH !== drag.currentHeight) {
-            drag.currentHeight = nextH;
-          }
-          const rowStart = st.rowOffsets[drag.rowNum - 1] ?? 0;
-          const pos = Math.max(
-            st.scaledCellHeight + 12,
-            rowStart + Math.round(drag.currentHeight * z) - scrollYRef.current + st.scaledCellHeight
-          );
-          setResizeGuide({ kind: 'row', pos, sizePx: drag.currentHeight });
-        } else if (drag.kind === 'col') {
-          const rect = gridRightPaneRef.current?.getBoundingClientRect?.();
-          if (rect) {
-            const relX = e.clientX - rect.left + scrollXRef.current;
-            const hoverCol = findOffsetIndex(st.colOffsets, relX);
-            const maxStart = Math.max(0, st.currentCols - drag.count);
-            const clamped = Math.max(0, Math.min(maxStart, hoverCol));
-            if (clamped !== drag.destCol) {
-              drag.destCol = clamped;
-              setDropColTarget(clamped);
+          if (drag.kind === 'col-resize') {
+            const z = st.zoomScale || 1;
+            const nextW = Math.round(
+              Math.max(44, Math.min(640, drag.startWidth + (e.clientX - drag.startX) / z))
+            );
+            if (nextW !== drag.currentWidth) {
+              drag.currentWidth = nextW;
             }
+            const colStart = st.colOffsets[drag.colIndex] ?? 0;
+            const pos = Math.max(20, colStart + Math.round(drag.currentWidth * z) - scrollXRef.current);
+            setResizeGuide({ kind: 'col', pos, sizePx: drag.currentWidth });
+            return;
           }
-        } else if (drag.kind === 'row') {
-          const rect = gridRightPaneRef.current?.getBoundingClientRect?.();
-          if (rect) {
-            const relY = e.clientY - (rect.top + st.scaledCellHeight) + scrollYRef.current;
-            const hoverRow = findOffsetIndex(st.rowOffsets, relY) + 1;
-            const maxStart = Math.max(1, st.currentRows - drag.count + 1);
-            const clamped = Math.max(1, Math.min(maxStart, hoverRow));
-            if (clamped !== drag.destRow) {
-              drag.destRow = clamped;
-              setDropRowTarget(clamped);
+          if (drag.kind === 'row-resize') {
+            const z = st.zoomScale || 1;
+            const nextH = Math.round(
+              Math.max(24, Math.min(320, drag.startHeight + (e.clientY - drag.startY) / z))
+            );
+            if (nextH !== drag.currentHeight) {
+              drag.currentHeight = nextH;
             }
+            const rowStart = st.rowOffsets[drag.rowNum - 1] ?? 0;
+            const pos = Math.max(
+              st.scaledCellHeight + 12,
+              rowStart + Math.round(drag.currentHeight * z) - scrollYRef.current + st.scaledCellHeight
+            );
+            setResizeGuide({ kind: 'row', pos, sizePx: drag.currentHeight });
+            return;
           }
+          // Autofill, cell-move, row-move, and col-move share the rAF pointer + edge auto-scroll engine.
+          dragPointerRef.current = { px: e.clientX, py: e.clientY };
+          if (!dragStartPointerRef.current) {
+            dragStartPointerRef.current = { px: e.clientX, py: e.clientY };
+          }
+          schedulePointerDragUpdateRef.current();
+          ensureAutoScrollLoopRef.current();
+          return;
+        }
+
+        if (isDraggingRef.current && activeSelectionDragRef.current) {
+          dragPointerRef.current = { px: e.clientX, py: e.clientY };
+          if (!dragStartPointerRef.current) {
+            dragStartPointerRef.current = { px: e.clientX, py: e.clientY };
+          }
+          schedulePointerDragUpdateRef.current();
+          ensureAutoScrollLoopRef.current();
         }
       };
 
       const onMouseUp = () => {
+        stopDragLoopsRef.current();
+        dragPointerRef.current = null;
+        dragStartPointerRef.current = null;
+
         if (moveDragRef.current) {
           const drag = moveDragRef.current;
           moveDragRef.current = null;
@@ -2758,6 +3354,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               stateRef.current.setRowHeightsBase([drag.rowNum], drag.currentHeight);
             }
           } else if (drag.kind === 'autofill') {
+            clearDragVisualsRef.current();
+            setIsTouchSelecting(false);
             setAutofillPreviewBounds(null);
             if (
               drag.targetBounds.minCol !== drag.sourceBounds.minCol ||
@@ -2775,7 +3373,9 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           isDraggingRef.current = false;
           rowDragAnchorRef.current = null;
           colDragAnchorRef.current = null;
-          if (dragMovedRef.current) {
+          const hadMoved = dragMovedRef.current || Boolean(activeSelectionDragRef.current?.moved);
+          commitSelectionDragRef.current();
+          if (hadMoved) {
             suppressNextPressRef.current = true;
             setTimeout(() => {
               suppressNextPressRef.current = false;
@@ -2788,6 +3388,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       g.addEventListener?.('mousemove', onMouseMove);
       g.addEventListener?.('mouseup', onMouseUp);
       return () => {
+        stopDragLoopsRef.current();
         g.removeEventListener?.('mousemove', onMouseMove);
         g.removeEventListener?.('mouseup', onMouseUp);
       };
@@ -2817,13 +3418,6 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         flushWorkbook(persistKey, storageAdapter);
       };
     }, [persistKey, storageAdapter]);
-
-    // Sync Name Box display when selection changes
-    useEffect(() => {
-      if (!isNameBoxFocused) {
-        setNameBoxText(formatSelectionLabel(selectedCell, selectionEnd));
-      }
-    }, [selectedCell, selectionEnd, isNameBoxFocused]);
 
     // Cross-sheet map for formulas like =Sheet2!A1 (stabilized by sheet name + data ref so cursor moves do not recompute 2000+ cells)
     const prevSheetsByNameRef = useRef<{
@@ -3167,6 +3761,36 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       [updateSheetById]
     );
 
+    const writeCellValueWithStickyColor = useCallback(
+      (s: SheetData, cellId: string, val: string): SheetData => {
+        const existing = s.data[cellId] || '';
+        const stickyColor = stickyTextColorRef.current;
+        const curFmt = s.formats[cellId];
+        const cellBg = curFmt?.bgColor || (themeModeRef.current === 'dark' ? '#18181b' : '#ffffff');
+        const applySticky =
+          Boolean(stickyColor) &&
+          val !== '' &&
+          !curFmt?.textColor &&
+          stickyColor!.toLowerCase() !== cellBg.toLowerCase();
+        if (existing === val && !applySticky) return s;
+        const nextData = { ...s.data };
+        if (val === '') delete nextData[cellId];
+        else nextData[cellId] = val;
+        if (!applySticky) {
+          return { ...s, data: nextData };
+        }
+        return {
+          ...s,
+          data: nextData,
+          formats: {
+            ...s.formats,
+            [cellId]: { ...(curFmt || {}), textColor: stickyColor! },
+          },
+        };
+      },
+      []
+    );
+
     const setCellValueDirect = useCallback(
       (cellId: string, val: string, withUndo = true, bypassLock = false) => {
         if (readOnlyRef.current) return;
@@ -3174,82 +3798,108 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           const sheet = sheetsRef.current.find((s) => s.id === activeSheetIdRef.current);
           if (sheet && isCellLockedOnSheet(sheet, cellId)) return;
         }
-        updateActiveSheet((s) => {
-          const existing = s.data[cellId] || '';
-          if (existing === val) return s;
-          const nextData = { ...s.data };
-          if (val === '') delete nextData[cellId];
-          else nextData[cellId] = val;
-          return { ...s, data: nextData };
-        }, withUndo);
+        updateActiveSheet((s) => writeCellValueWithStickyColor(s, cellId, val), withUndo);
       },
-      [updateActiveSheet]
+      [updateActiveSheet, writeCellValueWithStickyColor]
     );
 
-    const commitPendingEdits = useCallback(() => {
+    const commitPendingEdits = useCallback((keepEditing: boolean | unknown = false) => {
+      const stayEditing = keepEditing === true;
       const origin = formulaPointRef.current;
-      formulaPointRef.current = null;
-      if (editingCellRef.current) {
-        const targetCell = origin?.targetCellId || editingCellRef.current;
-        const targetSheetId = origin?.originSheetId || activeSheetIdRef.current;
-        const val = inlineTextRef.current;
+      if (!stayEditing) {
+        formulaPointRef.current = null;
+      }
+
+      const commitTargetDraft = (targetSheetId: string, targetCell: string, val: string) => {
         const targetSheet = sheetsRef.current.find((s) => s.id === targetSheetId);
         if (
-          targetSheet &&
-          (targetSheet.data[targetCell] || '') !== val &&
-          !readOnlyRef.current &&
-          !isCellLockedOnSheet(targetSheet, targetCell) &&
-          !getCellValidationError(
-            targetSheet.dataValidations?.[targetCell] as CellValidation,
-            val,
-          )
+          !targetSheet ||
+          readOnlyRef.current ||
+          isCellLockedOnSheet(targetSheet, targetCell) ||
+          getCellValidationError(targetSheet.dataValidations?.[targetCell] as CellValidation, val)
         ) {
-          updateSheetById(
-            targetSheetId,
-            (s) => {
-              const nextData = { ...s.data };
-              if (val === '') delete nextData[targetCell];
-              else nextData[targetCell] = val;
-              return { ...s, data: nextData };
-            },
-            true
-          );
+          return;
         }
-        editingCellRef.current = null;
-        setEditingCell(null);
-        inlineTextRef.current = '';
-        setInlineText('');
+        updateSheetById(targetSheetId, (s) => writeCellValueWithStickyColor(s, targetCell, val), true);
+      };
+
+      if (editingCellRef.current) {
+        commitTargetDraft(
+          origin?.originSheetId || activeSheetIdRef.current,
+          origin?.targetCellId || editingCellRef.current,
+          inlineTextRef.current
+        );
+        if (!stayEditing) {
+          editingCellRef.current = null;
+          setEditingCell(null);
+          inlineTextRef.current = '';
+          setInlineText('');
+        }
       }
       if (formulaDraftRef.current !== null) {
         const targetSheetId = origin?.originSheetId || activeSheetIdRef.current;
         const targetSheet = sheetsRef.current.find((s) => s.id === targetSheetId);
-        const targetCell = origin?.targetCellId || targetSheet?.selectedCell || selectedCell;
-        const val = formulaDraftRef.current;
-        if (
-          targetSheet &&
-          (targetSheet.data[targetCell] || '') !== val &&
-          !readOnlyRef.current &&
-          !isCellLockedOnSheet(targetSheet, targetCell) &&
-          !getCellValidationError(
-            targetSheet.dataValidations?.[targetCell] as CellValidation,
-            val,
-          )
-        ) {
-          updateSheetById(
-            targetSheetId,
-            (s) => {
-              const nextData = { ...s.data };
-              if (val === '') delete nextData[targetCell];
-              else nextData[targetCell] = val;
-              return { ...s, data: nextData };
-            },
-            true
-          );
+        commitTargetDraft(
+          targetSheetId,
+          origin?.targetCellId || targetSheet?.selectedCell || selectedCell,
+          formulaDraftRef.current
+        );
+        if (!stayEditing) {
+          formulaDraftRef.current = null;
+          setFormulaDraft(null);
         }
-        formulaDraftRef.current = null;
-        setFormulaDraft(null);
       }
-    }, [selectedCell, updateSheetById]);
+    }, [selectedCell, updateSheetById, writeCellValueWithStickyColor]);
+
+    const updateStickyTextColor = useCallback((color: string | null) => {
+      stickyTextColorRef.current = color;
+      setStickyTextColor(color);
+    }, []);
+
+    const beginFormatModalPreserveEdit = useCallback(() => {
+      if (Platform.OS === 'web') return;
+      if (editingCellRef.current) {
+        pendingEditRestoreRef.current = { kind: 'inline', cellId: editingCellRef.current };
+        suppressBlurExitRef.current = true;
+      } else if (isFormulaBarFocusedRef.current) {
+        const curActive = sheetsRef.current.find((s) => s.id === activeSheetIdRef.current);
+        pendingEditRestoreRef.current = {
+          kind: 'formula',
+          cellId: curActive?.selectedCell || 'A1',
+        };
+        suppressBlurExitRef.current = true;
+      }
+    }, []);
+
+    const restoreEditFocusIfPending = useCallback(() => {
+      if (Platform.OS === 'web') return;
+      const pending = pendingEditRestoreRef.current;
+      pendingEditRestoreRef.current = null;
+      setTimeout(() => {
+        suppressBlurExitRef.current = false;
+        if (!pending) return;
+        if (
+          activePopoverRef.current !== 'none' ||
+          toolModalRef.current !== null ||
+          contextMenuRef.current !== null
+        ) {
+          return;
+        }
+        if (pending.kind === 'inline') {
+          if (!editingCellRef.current) {
+            const curSheet = sheetsRef.current.find((s) => s.id === activeSheetIdRef.current);
+            const val = curSheet?.data[pending.cellId] || '';
+            inlineTextRef.current = val;
+            setInlineText(val);
+            editingCellRef.current = pending.cellId;
+            setEditingCell(pending.cellId);
+          }
+          setTimeout(() => inlineInputRef.current?.focus?.(), 30);
+        } else if (pending.kind === 'formula') {
+          formulaInputRef.current?.focus?.();
+        }
+      }, 80);
+    }, []);
 
     const scrollToCellIfNeeded = useCallback(
       (cellId: string) => {
@@ -3335,6 +3985,97 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       },
       [updateActiveSheet, scrollToCellIfNeeded]
     );
+
+    const [screenMetricTick, setScreenMetricTick] = useState(0);
+
+    const measureContainerBottom = useCallback(() => {
+      if (Platform.OS === 'web') return;
+      containerRef.current?.measureInWindow?.((_x: number, y: number, _w: number, h: number) => {
+        if (typeof y === 'number' && typeof h === 'number' && h > 0) {
+          const nextBottom = y + h;
+          setContainerBottom((prev) => (prev !== null && Math.abs(prev - nextBottom) < 2 ? prev : nextBottom));
+        }
+      });
+    }, []);
+
+    useEffect(() => {
+      if (Platform.OS === 'web') return;
+      const sub = Dimensions.addEventListener?.('change', () => {
+        setScreenMetricTick((t) => t + 1);
+        requestAnimationFrame(() => measureContainerBottom());
+      });
+      return () => sub?.remove?.();
+    }, [measureContainerBottom]);
+
+    const effectiveBottomInset = useMemo(() => {
+      if (typeof bottomInset === 'number') return Math.max(0, bottomInset);
+      if (Platform.OS === 'web' || keyboardHeight > 0) return 0;
+      const scrH = Dimensions.get('screen').height;
+      const winH = Dimensions.get('window').height;
+      if (Platform.OS === 'android') {
+        // React Native's DeviceInfoModule only skips subtracting system bars when its
+        // isEdgeToEdgeFeatureFlagOn flag is enabled. On Expo Go / Android 15 edge-to-edge,
+        // DecorFitsSystemWindows=false lets our root extend behind the nav bar while winH
+        // still excludes statusBars + navBars, and measureInWindow only excludes top bars.
+        const winExcludesSystemBars = scrH - winH > 12;
+        if (containerBottom === null) {
+          return winExcludesSystemBars ? 0 : 48;
+        }
+        if (winExcludesSystemBars) {
+          const overlap = containerBottom - winH;
+          return overlap > 6 ? Math.min(64, Math.ceil(overlap)) : 0;
+        }
+        return scrH - containerBottom < 20 ? 48 : 0;
+      }
+      if (Platform.OS === 'ios') {
+        if (containerBottom !== null && containerBottom < scrH - 20) return 0;
+        return 20;
+      }
+      return 0;
+    }, [bottomInset, keyboardHeight, containerBottom, screenMetricTick]);
+
+    useEffect(() => {
+      if (Platform.OS === 'web') return;
+      const showEvt = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+      const hideEvt = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+      const subShow = Keyboard.addListener(showEvt, (ev) => {
+        setKeyboardHeight(ev?.endCoordinates?.height || 0);
+      });
+      const subHide = Keyboard.addListener(hideEvt, () => {
+        setKeyboardHeight(0);
+        if (
+          !suppressBlurExitRef.current &&
+          activePopoverRef.current === 'none' &&
+          toolModalRef.current === null &&
+          contextMenuRef.current === null &&
+          !pendingEditRestoreRef.current
+        ) {
+          if (
+            editingCellRef.current ||
+            formulaDraftRef.current !== null ||
+            isFormulaBarFocusedRef.current
+          ) {
+            commitPendingEdits();
+            formulaInputRef.current?.blur?.();
+            isFormulaBarFocusedRef.current = false;
+            setIsFormulaBarFocused(false);
+          }
+        }
+      });
+      return () => {
+        subShow.remove();
+        subHide.remove();
+      };
+    }, [commitPendingEdits]);
+
+    useEffect(() => {
+      if (Platform.OS === 'web' || keyboardHeight <= 0) return;
+      const target = editingCell || selectedCell;
+      if (target) {
+        const timer = setTimeout(() => scrollToCellIfNeeded(target), 60);
+        return () => clearTimeout(timer);
+      }
+    }, [keyboardHeight, editingCell, selectedCell, scrollToCellIfNeeded]);
 
     const handleUndo = useCallback(() => {
       if (readOnlyRef.current) return;
@@ -3484,7 +4225,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       setToolError('');
       setActivePopover('none');
       setPopoverAnchor(null);
-    }, []);
+      restoreEditFocusIfPending();
+    }, [restoreEditFocusIfPending]);
 
     const openTool = useCallback(
       (
@@ -3501,6 +4243,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           | 'font',
         e?: any,
       ) => {
+        if (kind !== 'font') {
+          pendingEditRestoreRef.current = null;
+          suppressBlurExitRef.current = false;
+        }
         setToolError('');
         setToolModal(kind);
         setActivePopover(('tool' + kind.charAt(0).toUpperCase() + kind.slice(1)) as any);
@@ -4404,6 +5150,12 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       colLetters,
       colOffsets,
       rowOffsets,
+      freezeCount,
+      frozenTotalHeight,
+      displayedRowNums,
+      displayedOffsets,
+      displayedTotalHeight,
+      gridSize,
       zoomScale,
       scaledCellHeight,
       activePopover,
@@ -4431,6 +5183,12 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       colLetters,
       colOffsets,
       rowOffsets,
+      freezeCount,
+      frozenTotalHeight,
+      displayedRowNums,
+      displayedOffsets,
+      displayedTotalHeight,
+      gridSize,
       zoomScale,
       scaledCellHeight,
       activePopover,
@@ -4523,42 +5281,615 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       []
     );
 
-    const handleStartFillHandle = useCallback((_cellId: string) => {
-      const st = stateRef.current;
-      if (st.readOnly || st.editingCell) return;
-      const b =
-        st.selectionBounds ||
-        (() => {
-          const p = parseCellId(st.selectedCell);
-          return p ? { minCol: p.colIndex, maxCol: p.colIndex, minRow: p.row, maxRow: p.row } : null;
-        })();
-      if (!b) return;
-      setContextMenu(null);
-      moveDragRef.current = {
-        kind: 'autofill',
-        sourceBounds: b,
-        targetBounds: b,
-      };
-      setAutofillPreviewBounds(b);
-      suppressNextPressRef.current = true;
-      st.focusGridContainer();
+    const stopDragLoops = useCallback(() => {
+      if (autoScrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(autoScrollRafRef.current);
+      }
+      autoScrollRafRef.current = null;
+      if (dragMoveRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(dragMoveRafRef.current);
+      }
+      dragMoveRafRef.current = null;
+      autoScrollLastTsRef.current = 0;
+    }, []);
+    const stopDragLoopsRef = useRef(stopDragLoops);
+    stopDragLoopsRef.current = stopDragLoops;
+
+    const clearDragVisuals = useCallback(() => {
+      dragOverlayRef.current?.setPreview(null);
+      nameBoxRef.current?.setDragLabel(null);
+      if (dragOverlayActiveRef.current) {
+        dragOverlayActiveRef.current = false;
+        setIsDragOverlayActive(false);
+      }
+    }, []);
+    const clearDragVisualsRef = useRef(clearDragVisuals);
+    clearDragVisualsRef.current = clearDragVisuals;
+
+    const refreshWebPaneOrigin = useCallback(() => {
+      if (Platform.OS !== 'web') return;
+      const rect = gridRightPaneRef.current?.getBoundingClientRect?.();
+      if (rect) {
+        gridPaneOriginRef.current = { x: rect.left, y: rect.top };
+      }
     }, []);
 
+    const resolveGridCoordsAtPoint = useCallback((px: number, py: number) => {
+      const st = stateRef.current;
+      const origin = gridPaneOriginRef.current;
+      const headerH = st.scaledCellHeight || 32;
+      const frozenH = st.frozenTotalHeight || 0;
+      const relX = Math.max(0, px - origin.x + scrollXRef.current);
+      const colIdx = Math.max(
+        0,
+        Math.min(st.currentCols - 1, findOffsetIndex(st.colOffsets, relX))
+      );
+
+      const localYFromBodyTop = py - (origin.y + headerH);
+      let rowNum: number;
+      if (st.freezeCount > 0 && localYFromBodyTop >= 0 && localYFromBodyTop < frozenH) {
+        const fIdx = findOffsetIndex(st.rowOffsets, localYFromBodyTop);
+        rowNum = Math.max(1, Math.min(st.freezeCount, fIdx + 1));
+      } else {
+        const scrollBodyTop = origin.y + headerH + frozenH;
+        const relY = py - scrollBodyTop + scrollYRef.current;
+        if (relY < 0 && st.freezeCount > 0) {
+          rowNum = 1;
+        } else if (st.displayedRowNums.length > 0) {
+          const dispIdx = Math.max(
+            0,
+            Math.min(
+              st.displayedRowNums.length - 1,
+              findOffsetIndex(st.displayedOffsets, Math.max(0, relY))
+            )
+          );
+          rowNum = st.displayedRowNums[dispIdx] ?? 1;
+        } else {
+          rowNum = Math.max(
+            1,
+            Math.min(st.currentRows, findOffsetIndex(st.rowOffsets, Math.max(0, relY)) + 1)
+          );
+        }
+      }
+      return { colIdx, rowNum };
+    }, []);
+
+    const applyPointerDragUpdate = useCallback(
+      (px: number, py: number) => {
+        refreshWebPaneOrigin();
+        const st = stateRef.current;
+        const { colIdx, rowNum } = resolveGridCoordsAtPoint(px, py);
+
+        const moveDrag = moveDragRef.current;
+        if (moveDrag) {
+          if (moveDrag.kind === 'autofill') {
+            const nextTarget = computeAutofillTargetBounds(moveDrag.sourceBounds, colIdx, rowNum);
+            moveDrag.targetBounds = nextTarget;
+            if (!dragOverlayActiveRef.current) {
+              dragOverlayActiveRef.current = true;
+              setIsDragOverlayActive(true);
+            }
+            const label = formatSelectionLabel(
+              `${colIndexToLetter(nextTarget.minCol)}${nextTarget.minRow}`,
+              `${colIndexToLetter(nextTarget.maxCol)}${nextTarget.maxRow}`
+            );
+            dragOverlayRef.current?.setPreview(
+              {
+                mode: 'autofill',
+                anchorCol: moveDrag.sourceBounds.minCol,
+                anchorRow: moveDrag.sourceBounds.minRow,
+                focusCol: moveDrag.sourceBounds.maxCol,
+                focusRow: moveDrag.sourceBounds.maxRow,
+                autofillBounds: nextTarget,
+                pillText: `Fill ${label}`,
+              },
+              scrollXRef.current,
+              scrollYRef.current
+            );
+            nameBoxRef.current?.setDragLabel(label);
+            return;
+          }
+          if (moveDrag.kind === 'cell') {
+            const nextDestCol = Math.max(0, colIdx - moveDrag.grabOffsetCol);
+            const nextDestRow = Math.max(1, rowNum - moveDrag.grabOffsetRow);
+            if (nextDestCol !== moveDrag.destCol || nextDestRow !== moveDrag.destRow) {
+              moveDrag.destCol = nextDestCol;
+              moveDrag.destRow = nextDestRow;
+              const w = moveDrag.sourceBounds.maxCol - moveDrag.sourceBounds.minCol;
+              const h = moveDrag.sourceBounds.maxRow - moveDrag.sourceBounds.minRow;
+              setDropPreviewBounds({
+                minCol: nextDestCol,
+                maxCol: nextDestCol + w,
+                minRow: nextDestRow,
+                maxRow: nextDestRow + h,
+              });
+            }
+            return;
+          }
+          if (moveDrag.kind === 'row') {
+            const maxStart = Math.max(1, st.currentRows - moveDrag.count + 1);
+            const clamped = Math.max(1, Math.min(maxStart, rowNum));
+            if (clamped !== moveDrag.destRow) {
+              moveDrag.destRow = clamped;
+              setDropRowTarget(clamped);
+            }
+            return;
+          }
+          if (moveDrag.kind === 'col') {
+            const maxStart = Math.max(0, st.currentCols - moveDrag.count);
+            const clamped = Math.max(0, Math.min(maxStart, colIdx));
+            if (clamped !== moveDrag.destCol) {
+              moveDrag.destCol = clamped;
+              setDropColTarget(clamped);
+            }
+            return;
+          }
+        }
+
+        const selDrag = activeSelectionDragRef.current;
+        if (!selDrag) return;
+
+        if (selDrag.kind === 'cell') {
+          const hoverCellId = `${colIndexToLetter(colIdx)}${rowNum}`;
+          const focusChanged = hoverCellId !== selDrag.focusId;
+          selDrag.focusCol = colIdx;
+          selDrag.focusRow = rowNum;
+          selDrag.focusId = hoverCellId;
+          if (hoverCellId !== selDrag.anchorId) {
+            selDrag.moved = true;
+            if (touchSelectingRef.current) touchDragMovedRef.current = true;
+            if (isDraggingRef.current) dragMovedRef.current = true;
+          }
+          if (!selDrag.moved && !touchSelectingRef.current) return;
+          if (!dragOverlayActiveRef.current) {
+            dragOverlayActiveRef.current = true;
+            setIsDragOverlayActive(true);
+          }
+          const label = formatSelectionLabel(selDrag.anchorId, selDrag.focusId);
+          dragOverlayRef.current?.setPreview(
+            {
+              mode: 'cell',
+              anchorCol: selDrag.anchorCol,
+              anchorRow: selDrag.anchorRow,
+              focusCol: selDrag.focusCol,
+              focusRow: selDrag.focusRow,
+              pillText: touchSelectingRef.current ? `Selecting ${label}` : null,
+            },
+            scrollXRef.current,
+            scrollYRef.current
+          );
+          if (selDrag.formulaMode) {
+            if (focusChanged) {
+              tryUpdateFormulaPointRef(selDrag.anchorId, selDrag.focusId);
+            }
+          } else {
+            nameBoxRef.current?.setDragLabel(label);
+          }
+          return;
+        }
+
+        if (selDrag.kind === 'row') {
+          selDrag.focusRow = rowNum;
+          if (rowNum !== selDrag.anchorRow) {
+            selDrag.moved = true;
+            dragMovedRef.current = true;
+          }
+          if (!selDrag.moved) return;
+          if (!dragOverlayActiveRef.current) {
+            dragOverlayActiveRef.current = true;
+            setIsDragOverlayActive(true);
+          }
+          const minR = Math.min(selDrag.anchorRow, selDrag.focusRow);
+          const maxR = Math.max(selDrag.anchorRow, selDrag.focusRow);
+          const firstCol = st.colLetters[0] || 'A';
+          const lastCol = st.colLetters[st.colLetters.length - 1] || 'Z';
+          dragOverlayRef.current?.setPreview(
+            {
+              mode: 'row',
+              anchorCol: 0,
+              anchorRow: minR,
+              focusCol: Math.max(0, st.currentCols - 1),
+              focusRow: maxR,
+            },
+            scrollXRef.current,
+            scrollYRef.current
+          );
+          nameBoxRef.current?.setDragLabel(`${firstCol}${minR}:${lastCol}${maxR}`);
+          return;
+        }
+
+        if (selDrag.kind === 'col') {
+          selDrag.focusCol = colIdx;
+          if (colIdx !== selDrag.anchorCol) {
+            selDrag.moved = true;
+            dragMovedRef.current = true;
+          }
+          if (!selDrag.moved) return;
+          if (!dragOverlayActiveRef.current) {
+            dragOverlayActiveRef.current = true;
+            setIsDragOverlayActive(true);
+          }
+          const minC = Math.min(selDrag.anchorCol, selDrag.focusCol);
+          const maxC = Math.max(selDrag.anchorCol, selDrag.focusCol);
+          dragOverlayRef.current?.setPreview(
+            {
+              mode: 'col',
+              anchorCol: minC,
+              anchorRow: 1,
+              focusCol: maxC,
+              focusRow: st.currentRows,
+            },
+            scrollXRef.current,
+            scrollYRef.current
+          );
+          nameBoxRef.current?.setDragLabel(
+            `${colIndexToLetter(minC)}1:${colIndexToLetter(maxC)}${st.currentRows}`
+          );
+        }
+      },
+      [refreshWebPaneOrigin, resolveGridCoordsAtPoint, computeAutofillTargetBounds, tryUpdateFormulaPointRef]
+    );
+
+    const computeEdgeScrollVelocity = useCallback((px: number, py: number) => {
+      const selDrag = activeSelectionDragRef.current;
+      const moveDrag = moveDragRef.current;
+      if (!selDrag && (!moveDrag || moveDrag.kind === 'col-resize' || moveDrag.kind === 'row-resize')) {
+        return { vx: 0, vy: 0, maxX: 0, maxY: 0, viewW: 0, bodyViewH: 0 };
+      }
+
+      const kind = moveDrag ? moveDrag.kind : selDrag!.kind;
+      const allowX = kind !== 'row';
+      const allowY = kind !== 'col';
+
+      const st = stateRef.current;
+      const origin = gridPaneOriginRef.current;
+      const viewW = Math.max(40, st.gridSize.width);
+      const headerH = st.scaledCellHeight || 32;
+      const frozenH = st.frozenTotalHeight || 0;
+      const bodyTop = origin.y + headerH;
+      const scrollBodyTop = bodyTop + frozenH;
+      const bodyViewH = Math.max(40, st.gridSize.height - headerH - frozenH);
+      const bodyBottom = origin.y + Math.max(headerH + frozenH + 40, st.gridSize.height);
+      const totalColsW = st.colOffsets[st.currentCols] ?? st.currentCols * scaledCellWidthRef.current;
+      const maxX = Math.max(0, totalColsW - viewW);
+      const maxY = Math.max(0, st.displayedTotalHeight + 28 - bodyViewH);
+
+      const EDGE_ZONE = Platform.OS === 'web' ? 28 : 34;
+      const startPtr = dragStartPointerRef.current;
+      const calcSpeed = (penetration: number) => {
+        const t = Math.max(0, Math.min(1, penetration / 56));
+        return 4 + t * t * 24;
+      };
+
+      let vx = 0;
+      if (allowX && maxX > 0) {
+        const rightTrigger = origin.x + viewW - EDGE_ZONE;
+        const leftTrigger = origin.x + EDGE_ZONE;
+        if (px >= rightTrigger && scrollXRef.current < maxX) {
+          const allowRight =
+            !startPtr ||
+            startPtr.px < rightTrigger ||
+            px > origin.x + viewW - 6 ||
+            px - startPtr.px >= 6;
+          if (allowRight) vx = calcSpeed(px - rightTrigger);
+        } else if (px <= leftTrigger && scrollXRef.current > 0) {
+          const allowLeft =
+            !startPtr ||
+            startPtr.px > leftTrigger ||
+            px < origin.x + 6 ||
+            startPtr.px - px >= 6;
+          if (allowLeft) vx = -calcSpeed(leftTrigger - px);
+        }
+      }
+
+      let vy = 0;
+      if (allowY && maxY > 0) {
+        const bottomTrigger = bodyBottom - EDGE_ZONE;
+        const anchorRow = selDrag && selDrag.kind !== 'col' ? selDrag.anchorRow : 999;
+        const topTrigger =
+          st.freezeCount > 0 && anchorRow <= st.freezeCount
+            ? bodyTop + 8
+            : scrollBodyTop + EDGE_ZONE;
+        if (py >= bottomTrigger && scrollYRef.current < maxY) {
+          const allowDown =
+            !startPtr ||
+            startPtr.py < bottomTrigger ||
+            py > bodyBottom - 6 ||
+            py - startPtr.py >= 6;
+          if (allowDown) vy = calcSpeed(py - bottomTrigger);
+        } else if (py <= topTrigger && scrollYRef.current > 0) {
+          const allowUp =
+            !startPtr ||
+            startPtr.py > topTrigger ||
+            py < topTrigger - 12 ||
+            startPtr.py - py >= 6;
+          if (allowUp) vy = -calcSpeed(topTrigger - py);
+        }
+      }
+
+      return { vx, vy, maxX, maxY, viewW, bodyViewH };
+    }, []);
+
+    const ensureAutoScrollLoop = useCallback(() => {
+      if (autoScrollRafRef.current !== null || typeof requestAnimationFrame !== 'function') return;
+      const ptr = dragPointerRef.current;
+      if (!ptr) return;
+      refreshWebPaneOrigin();
+      const initialVel = computeEdgeScrollVelocity(ptr.px, ptr.py);
+      if (initialVel.vx === 0 && initialVel.vy === 0) return;
+
+      const tick = (ts: number) => {
+        const curPtr = dragPointerRef.current;
+        if (!curPtr || (!activeSelectionDragRef.current && !moveDragRef.current)) {
+          autoScrollRafRef.current = null;
+          autoScrollLastTsRef.current = 0;
+          return;
+        }
+        refreshWebPaneOrigin();
+        const { vx, vy, maxX, maxY, viewW, bodyViewH } = computeEdgeScrollVelocity(curPtr.px, curPtr.py);
+        if (vx === 0 && vy === 0) {
+          autoScrollRafRef.current = null;
+          autoScrollLastTsRef.current = 0;
+          return;
+        }
+
+        const prevTs = autoScrollLastTsRef.current || ts;
+        autoScrollLastTsRef.current = ts;
+        const dt = ts - prevTs;
+        const scale = dt > 0 ? Math.max(0.25, Math.min(3, dt / 16.67)) : 1;
+        const st = stateRef.current;
+        let scrolled = false;
+
+        if (vx !== 0) {
+          const nextX = Math.max(0, Math.min(maxX, scrollXRef.current + vx * scale));
+          if (Math.abs(nextX - scrollXRef.current) > 0.25) {
+            scrollXRef.current = nextX;
+            horizontalScrollRef.current?.scrollTo({ x: nextX, animated: false });
+            const nextColWin = computeVisibleOffsetWindow(
+              st.colOffsets,
+              nextX,
+              viewW,
+              st.currentCols,
+              OVERSCAN_COLS
+            );
+            if (
+              nextColWin.start < colWindowRef.current.start + 1 ||
+              nextColWin.end > colWindowRef.current.end - 1
+            ) {
+              setColWindow((prev) =>
+                prev.start === nextColWin.start && prev.end === nextColWin.end ? prev : nextColWin
+              );
+            }
+            scrolled = true;
+          }
+        }
+
+        if (vy !== 0) {
+          const nextY = Math.max(0, Math.min(maxY, scrollYRef.current + vy * scale));
+          if (Math.abs(nextY - scrollYRef.current) > 0.25) {
+            scrollYRef.current = nextY;
+            flatListRef.current?.scrollToOffset({ offset: nextY, animated: false });
+            rowHeaderScrollRef.current?.scrollTo({ y: nextY, animated: false });
+            const firstVis = findOffsetIndex(st.displayedOffsets, nextY);
+            const lastVis = findOffsetIndex(st.displayedOffsets, nextY + bodyViewH);
+            if (firstVis < rowWindowRef.current.start + 3 || lastVis > rowWindowRef.current.end - 3) {
+              const nextRowWin = computeVisibleOffsetWindow(
+                st.displayedOffsets,
+                nextY,
+                st.gridSize.height,
+                st.displayedRowNums.length,
+                OVERSCAN_ROWS
+              );
+              setRowWindow((prev) =>
+                prev.start === nextRowWin.start && prev.end === nextRowWin.end ? prev : nextRowWin
+              );
+            }
+            scrolled = true;
+          }
+        }
+
+        applyPointerDragUpdate(curPtr.px, curPtr.py);
+        if (scrolled) {
+          dragOverlayRef.current?.syncScroll(scrollXRef.current, scrollYRef.current);
+        }
+        autoScrollRafRef.current = requestAnimationFrame(tick);
+      };
+
+      autoScrollLastTsRef.current = 0;
+      autoScrollRafRef.current = requestAnimationFrame(tick);
+    }, [refreshWebPaneOrigin, computeEdgeScrollVelocity, applyPointerDragUpdate]);
+    const ensureAutoScrollLoopRef = useRef(ensureAutoScrollLoop);
+    ensureAutoScrollLoopRef.current = ensureAutoScrollLoop;
+
+    const schedulePointerDragUpdate = useCallback(() => {
+      const ptr = dragPointerRef.current;
+      if (!ptr) return;
+      if (typeof requestAnimationFrame !== 'function') {
+        applyPointerDragUpdate(ptr.px, ptr.py);
+        return;
+      }
+      if (dragMoveRafRef.current !== null) return;
+      dragMoveRafRef.current = requestAnimationFrame(() => {
+        dragMoveRafRef.current = null;
+        const latest = dragPointerRef.current;
+        if (latest) {
+          applyPointerDragUpdate(latest.px, latest.py);
+        }
+      });
+    }, [applyPointerDragUpdate]);
+    const schedulePointerDragUpdateRef = useRef(schedulePointerDragUpdate);
+    schedulePointerDragUpdateRef.current = schedulePointerDragUpdate;
+
+    const commitSelectionDrag = useCallback(() => {
+      const selDrag = activeSelectionDragRef.current;
+      activeSelectionDragRef.current = null;
+      clearDragVisuals();
+      if (!selDrag) return;
+      const st = stateRef.current;
+      if (selDrag.kind === 'cell') {
+        if (selDrag.moved) {
+          if (selDrag.formulaMode) {
+            tryUpdateFormulaPointRef(selDrag.anchorId, selDrag.focusId);
+          } else {
+            st.updateActiveSheet((s) => ({
+              ...s,
+              selectedCell: selDrag.anchorId,
+              selectionEnd: selDrag.focusId === selDrag.anchorId ? undefined : selDrag.focusId,
+            }));
+          }
+        }
+      } else if (selDrag.kind === 'row') {
+        if (selDrag.moved) {
+          const firstCol = st.colLetters[0] || 'A';
+          const lastCol = st.colLetters[st.colLetters.length - 1] || 'Z';
+          const minR = Math.min(selDrag.anchorRow, selDrag.focusRow);
+          const maxR = Math.max(selDrag.anchorRow, selDrag.focusRow);
+          st.updateActiveSheet((s) => ({
+            ...s,
+            selectedCell: `${firstCol}${minR}`,
+            selectionEnd: `${lastCol}${maxR}`,
+          }));
+        }
+      } else if (selDrag.kind === 'col') {
+        if (selDrag.moved) {
+          const minC = Math.min(selDrag.anchorCol, selDrag.focusCol);
+          const maxC = Math.max(selDrag.anchorCol, selDrag.focusCol);
+          st.updateActiveSheet((s) => ({
+            ...s,
+            selectedCell: `${colIndexToLetter(minC)}1`,
+            selectionEnd: `${colIndexToLetter(maxC)}${st.currentRows}`,
+          }));
+        }
+      }
+    }, [clearDragVisuals, tryUpdateFormulaPointRef]);
+    const commitSelectionDragRef = useRef(commitSelectionDrag);
+    commitSelectionDragRef.current = commitSelectionDrag;
+
+    const handleStartFillHandle = useCallback(
+      (
+        _cellId: string,
+        point?: { pageX?: number; pageY?: number; clientX?: number; clientY?: number; locationX?: number; locationY?: number }
+      ) => {
+        const st = stateRef.current;
+        if (st.readOnly || st.editingCell) return;
+        const b =
+          st.selectionBounds ||
+          (() => {
+            const p = parseCellId(st.selectedCell);
+            return p ? { minCol: p.colIndex, maxCol: p.colIndex, minRow: p.row, maxRow: p.row } : null;
+          })();
+        if (!b) return;
+        setContextMenu(null);
+        const px = Platform.OS === 'web' ? (point?.clientX ?? point?.pageX) : point?.pageX;
+        const py = Platform.OS === 'web' ? (point?.clientY ?? point?.pageY) : point?.pageY;
+        if (Platform.OS === 'web') {
+          refreshWebPaneOrigin();
+        } else if (typeof px === 'number' && typeof py === 'number') {
+          const cornerRelX = (st.colOffsets[b.maxCol + 1] ?? 0) - scrollXRef.current;
+          const headerH = st.scaledCellHeight || 32;
+          let cornerRelY: number;
+          if (st.freezeCount > 0 && b.maxRow <= st.freezeCount) {
+            cornerRelY = headerH + (st.rowOffsets[b.maxRow] ?? 0);
+          } else {
+            const dispIdx = findFirstGe(st.displayedRowNums, b.maxRow);
+            cornerRelY =
+              headerH +
+              st.frozenTotalHeight +
+              (st.displayedOffsets[dispIdx + 1] ?? 0) -
+              scrollYRef.current;
+          }
+          gridPaneOriginRef.current = { x: px - cornerRelX, y: py - cornerRelY };
+        } else {
+          gridRightPaneRef.current?.measureInWindow?.((rx: number, ry: number) => {
+            gridPaneOriginRef.current = { x: rx, y: ry };
+          });
+        }
+        if (typeof px === 'number' && typeof py === 'number') {
+          dragStartPointerRef.current = { px, py };
+          dragPointerRef.current = { px, py };
+        } else {
+          dragStartPointerRef.current = null;
+          dragPointerRef.current = null;
+        }
+        moveDragRef.current = {
+          kind: 'autofill',
+          sourceBounds: b,
+          targetBounds: b,
+        };
+        if (Platform.OS !== 'web') {
+          setIsTouchSelecting(true);
+        }
+        dragOverlayActiveRef.current = true;
+        setIsDragOverlayActive(true);
+        const label = formatSelectionLabel(
+          `${colIndexToLetter(b.minCol)}${b.minRow}`,
+          `${colIndexToLetter(b.maxCol)}${b.maxRow}`
+        );
+        dragOverlayRef.current?.setPreview(
+          {
+            mode: 'autofill',
+            anchorCol: b.minCol,
+            anchorRow: b.minRow,
+            focusCol: b.maxCol,
+            focusRow: b.maxRow,
+            autofillBounds: b,
+            pillText: `Fill ${label}`,
+          },
+          scrollXRef.current,
+          scrollYRef.current
+        );
+        nameBoxRef.current?.setDragLabel(label);
+        suppressNextPressRef.current = true;
+        setTimeout(() => {
+          suppressNextPressRef.current = false;
+        }, 350);
+        st.focusGridContainer();
+      },
+      [refreshWebPaneOrigin]
+    );
+
     const handleCellMouseDown = useCallback(
-      (cellId: string, shiftKey: boolean, startMove: boolean, clickCount = 1) => {
+      (
+        cellId: string,
+        shiftKey: boolean,
+        startMove: boolean,
+        clickCount = 1,
+        point?: { clientX?: number; clientY?: number }
+      ) => {
         // Compatibility mousedown right after a long-press release on this cell
         // must not dismiss the just-opened context menu.
         if (menuOpenedViaTouchRef.current && Date.now() - menuOpenedAtRef.current < 800 && lastMenuCellIdRef.current === cellId) return;
         const st = stateRef.current;
         setContextMenu(null);
         if (st.activePopover !== 'none') setActivePopover('none');
+        refreshWebPaneOrigin();
+        const pt =
+          point && typeof point.clientX === 'number' && typeof point.clientY === 'number'
+            ? { px: point.clientX, py: point.clientY }
+            : null;
 
         // Excel formula pointing on click or shift-range while typing =SUM(
         if (!startMove && tryUpdateFormulaPointRef(cellId)) {
+          const parsedAnchor = parseCellId(cellId);
           dragAnchorRef.current = cellId;
           isDraggingRef.current = true;
           dragMovedRef.current = false;
           lastDragHoverRef.current = cellId;
+          dragStartPointerRef.current = pt;
+          dragPointerRef.current = pt;
+          if (parsedAnchor) {
+            activeSelectionDragRef.current = {
+              kind: 'cell',
+              anchorCol: parsedAnchor.colIndex,
+              anchorRow: parsedAnchor.row,
+              anchorId: cellId,
+              focusCol: parsedAnchor.colIndex,
+              focusRow: parsedAnchor.row,
+              focusId: cellId,
+              moved: false,
+              formulaMode: true,
+            };
+          }
           suppressNextPressRef.current = true;
           return;
         }
@@ -4619,6 +5950,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 }
               : null);
           if (parsed && bounds) {
+            dragStartPointerRef.current = pt;
+            dragPointerRef.current = pt;
             moveDragRef.current = {
               kind: 'cell',
               grabOffsetCol: parsed.colIndex - bounds.minCol,
@@ -4649,10 +5982,6 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           clickCount >= 2 ||
           (lastTapRef.current.cellId === cellId && now - lastTapRef.current.time < 420);
 
-        dragAnchorRef.current = cellId;
-        isDraggingRef.current = true;
-        dragMovedRef.current = false;
-        lastDragHoverRef.current = cellId;
         lastTapRef.current = { cellId, time: now };
 
         if (isDoubleTap && !st.readOnly) {
@@ -4665,14 +5994,38 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           return;
         }
 
+        const parsedAnchor = parseCellId(cellId);
+        dragAnchorRef.current = cellId;
+        isDraggingRef.current = true;
+        dragMovedRef.current = false;
+        lastDragHoverRef.current = cellId;
+        dragStartPointerRef.current = pt;
+        dragPointerRef.current = pt;
+        if (parsedAnchor) {
+          activeSelectionDragRef.current = {
+            kind: 'cell',
+            anchorCol: parsedAnchor.colIndex,
+            anchorRow: parsedAnchor.row,
+            anchorId: cellId,
+            focusCol: parsedAnchor.colIndex,
+            focusRow: parsedAnchor.row,
+            focusId: cellId,
+            moved: false,
+            formulaMode: false,
+          };
+        }
+
         st.selectCellTarget(cellId, false, false);
         suppressNextPressRef.current = true;
         st.focusGridContainer();
       },
-      [tryUpdateFormulaPointRef]
+      [refreshWebPaneOrigin, tryUpdateFormulaPointRef]
     );
 
     const handleCellMouseEnter = useCallback((cellId: string) => {
+      // On desktop Web, window mousemove + rAF coordinate mapping handles cell/autofill/move drags
+      // including edge auto-scrolling. Keep this fallback only for synthetic events without pointer coords.
+      if (dragPointerRef.current) return;
       if (moveDragRef.current && moveDragRef.current.kind === 'autofill') {
         const parsed = parseCellId(cellId);
         if (!parsed) return;
@@ -4683,7 +6036,28 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           parsed.row
         );
         drag.targetBounds = nextTarget;
-        setAutofillPreviewBounds(nextTarget);
+        if (!dragOverlayActiveRef.current) {
+          dragOverlayActiveRef.current = true;
+          setIsDragOverlayActive(true);
+        }
+        const label = formatSelectionLabel(
+          `${colIndexToLetter(nextTarget.minCol)}${nextTarget.minRow}`,
+          `${colIndexToLetter(nextTarget.maxCol)}${nextTarget.maxRow}`
+        );
+        dragOverlayRef.current?.setPreview(
+          {
+            mode: 'autofill',
+            anchorCol: drag.sourceBounds.minCol,
+            anchorRow: drag.sourceBounds.minRow,
+            focusCol: drag.sourceBounds.maxCol,
+            focusRow: drag.sourceBounds.maxRow,
+            autofillBounds: nextTarget,
+            pillText: `Fill ${label}`,
+          },
+          scrollXRef.current,
+          scrollYRef.current
+        );
+        nameBoxRef.current?.setDragLabel(label);
         return;
       }
       if (moveDragRef.current && moveDragRef.current.kind === 'cell') {
@@ -4711,108 +6085,176 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       if (lastDragHoverRef.current === cellId) return;
       lastDragHoverRef.current = cellId;
       dragMovedRef.current = true;
-      const anchor = dragAnchorRef.current;
-      if (tryUpdateFormulaPointRef(anchor, cellId)) {
-        return;
+      const selDrag = activeSelectionDragRef.current;
+      const parsed = parseCellId(cellId);
+      if (selDrag && selDrag.kind === 'cell' && parsed) {
+        selDrag.focusCol = parsed.colIndex;
+        selDrag.focusRow = parsed.row;
+        selDrag.focusId = cellId;
+        selDrag.moved = cellId !== selDrag.anchorId;
+        if (!dragOverlayActiveRef.current) {
+          dragOverlayActiveRef.current = true;
+          setIsDragOverlayActive(true);
+        }
+        const label = formatSelectionLabel(selDrag.anchorId, selDrag.focusId);
+        dragOverlayRef.current?.setPreview(
+          {
+            mode: 'cell',
+            anchorCol: selDrag.anchorCol,
+            anchorRow: selDrag.anchorRow,
+            focusCol: selDrag.focusCol,
+            focusRow: selDrag.focusRow,
+            pillText: null,
+          },
+          scrollXRef.current,
+          scrollYRef.current
+        );
+        if (selDrag.formulaMode) {
+          tryUpdateFormulaPointRef(selDrag.anchorId, selDrag.focusId);
+        } else {
+          nameBoxRef.current?.setDragLabel(label);
+        }
       }
-      stateRef.current.updateActiveSheet((s) => ({
-        ...s,
-        selectedCell: anchor,
-        selectionEnd: cellId === anchor ? undefined : cellId,
-      }));
     }, [computeAutofillTargetBounds, tryUpdateFormulaPointRef]);
 
-    const handleCellTouchHoldStart = useCallback((cellId: string, point?: { pageX?: number; pageY?: number; clientX?: number; clientY?: number }) => {
-      const hx = point?.clientX ?? point?.pageX;
-      const hy = point?.clientY ?? point?.pageY;
-      touchHoldPointRef.current = typeof hx === 'number' && typeof hy === 'number' ? { x: hx, y: hy } : null;
-      if (isDraggingRef.current) return;
-      const st = stateRef.current;
-      if (st.editingCell) return;
+    const handleCellTouchHoldStart = useCallback(
+      (
+        cellId: string,
+        point?: { pageX?: number; pageY?: number; clientX?: number; clientY?: number; locationX?: number; locationY?: number }
+      ) => {
+        const px = Platform.OS === 'web' ? (point?.clientX ?? point?.pageX) : point?.pageX;
+        const py = Platform.OS === 'web' ? (point?.clientY ?? point?.pageY) : point?.pageY;
+        touchHoldPointRef.current = typeof px === 'number' && typeof py === 'number' ? { x: px, y: py } : null;
+        if (isDraggingRef.current) return;
+        const st = stateRef.current;
+        if (st.editingCell) return;
 
-      setContextMenu(null);
-      if (st.activePopover !== 'none') setActivePopover('none');
-      if (formulaDraftRef.current !== null && st.selectedCell !== cellId) {
-        st.commitPendingEdits();
-      }
-
-      touchSelectingRef.current = true;
-      touchAnchorRef.current = cellId;
-      // Consume the release press now: on web the cell's onPress can fire BEFORE
-      // the container's onTouchEnd that opens the context menu, which would
-      // otherwise clear the just-opened menu (and start an edit).
-      suppressNextPressRef.current = true;
-      touchDragMovedRef.current = false;
-      lastDragHoverRef.current = cellId;
-      setIsTouchSelecting(true);
-      st.selectCellTarget(cellId, false, false);
-
-      if (Platform.OS === 'web') {
-        const rect = gridRightPaneRef.current?.getBoundingClientRect?.();
-        if (rect) {
-          gridPaneOriginRef.current = { x: rect.left, y: rect.top };
+        setContextMenu(null);
+        if (st.activePopover !== 'none') setActivePopover('none');
+        if (formulaDraftRef.current !== null && st.selectedCell !== cellId) {
+          st.commitPendingEdits();
         }
-      } else {
-        gridRightPaneRef.current?.measureInWindow?.((rx: number, ry: number) => {
-          gridPaneOriginRef.current = { x: rx, y: ry };
-        });
-      }
-    }, []);
 
-    const handleGridTouchMove = useCallback((e: any) => {
-      if (moveDragRef.current && moveDragRef.current.kind === 'autofill') {
+        const parsedAnchor = parseCellId(cellId);
+        if (!parsedAnchor) return;
+
+        if (Platform.OS === 'web') {
+          refreshWebPaneOrigin();
+        } else if (
+          typeof px === 'number' &&
+          typeof py === 'number' &&
+          typeof point?.locationX === 'number' &&
+          typeof point?.locationY === 'number'
+        ) {
+          // Calibrate directly in ReactRootView pageX/pageY space (immune to Android statusBar measureInWindow shift).
+          const cellRelX = (st.colOffsets[parsedAnchor.colIndex] ?? 0) - scrollXRef.current;
+          const headerH = st.scaledCellHeight || 32;
+          let cellRelY: number;
+          if (st.freezeCount > 0 && parsedAnchor.row <= st.freezeCount) {
+            cellRelY = headerH + (st.rowOffsets[parsedAnchor.row - 1] ?? 0);
+          } else {
+            const dispIdx = findFirstGe(st.displayedRowNums, parsedAnchor.row);
+            cellRelY =
+              headerH +
+              st.frozenTotalHeight +
+              (st.displayedOffsets[dispIdx] ?? 0) -
+              scrollYRef.current;
+          }
+          gridPaneOriginRef.current = {
+            x: px - (cellRelX + point.locationX),
+            y: py - (cellRelY + point.locationY),
+          };
+        } else {
+          gridRightPaneRef.current?.measureInWindow?.((rx: number, ry: number) => {
+            gridPaneOriginRef.current = { x: rx, y: ry };
+          });
+        }
+
+        touchSelectingRef.current = true;
+        touchAnchorRef.current = cellId;
+        // Consume the release press now: on web the cell's onPress can fire BEFORE
+        // the container's onTouchEnd that opens the context menu, which would
+        // otherwise clear the just-opened menu (and start an edit).
+        suppressNextPressRef.current = true;
+        touchDragMovedRef.current = false;
+        lastDragHoverRef.current = cellId;
+        if (typeof px === 'number' && typeof py === 'number') {
+          dragStartPointerRef.current = { px, py };
+          dragPointerRef.current = { px, py };
+        } else {
+          dragStartPointerRef.current = null;
+          dragPointerRef.current = null;
+        }
+        activeSelectionDragRef.current = {
+          kind: 'cell',
+          anchorCol: parsedAnchor.colIndex,
+          anchorRow: parsedAnchor.row,
+          anchorId: cellId,
+          focusCol: parsedAnchor.colIndex,
+          focusRow: parsedAnchor.row,
+          focusId: cellId,
+          moved: false,
+          formulaMode: false,
+        };
+        setIsTouchSelecting(true);
+        dragOverlayActiveRef.current = true;
+        setIsDragOverlayActive(true);
+        dragOverlayRef.current?.setPreview(
+          {
+            mode: 'cell',
+            anchorCol: parsedAnchor.colIndex,
+            anchorRow: parsedAnchor.row,
+            focusCol: parsedAnchor.colIndex,
+            focusRow: parsedAnchor.row,
+            pillText: `Selecting ${cellId}`,
+          },
+          scrollXRef.current,
+          scrollYRef.current
+        );
+        nameBoxRef.current?.setDragLabel(cellId);
+        st.selectCellTarget(cellId, false, false);
+      },
+      [refreshWebPaneOrigin]
+    );
+
+    const handleGridTouchMove = useCallback(
+      (e: any) => {
+        const isAutofill = moveDragRef.current?.kind === 'autofill';
+        if (!isAutofill && (!touchSelectingRef.current || !touchAnchorRef.current)) return;
         const touch = e?.nativeEvent?.touches?.[0] || e?.nativeEvent;
         if (!touch) return;
         const px = Platform.OS === 'web' ? (touch.clientX ?? touch.pageX) : touch.pageX;
         const py = Platform.OS === 'web' ? (touch.clientY ?? touch.pageY) : touch.pageY;
         if (typeof px !== 'number' || typeof py !== 'number') return;
-        const origin = gridPaneOriginRef.current;
-        const cellH = scaledCellHeightRef.current || 36;
-        const st = stateRef.current;
-        const relX = px - origin.x + scrollXRef.current;
-        const relY = py - (origin.y + cellH) + scrollYRef.current;
-        const colIdx = findOffsetIndex(st.colOffsets, relX);
-        const rowNum = findOffsetIndex(st.rowOffsets, relY) + 1;
-        const drag = moveDragRef.current;
-        const nextTarget = computeAutofillTargetBounds(drag.sourceBounds, colIdx, rowNum);
-        drag.targetBounds = nextTarget;
-        setAutofillPreviewBounds(nextTarget);
-        return;
-      }
-      if (!touchSelectingRef.current || !touchAnchorRef.current) return;
-      const touch = e?.nativeEvent?.touches?.[0] || e?.nativeEvent;
-      if (!touch) return;
-      const px = Platform.OS === 'web' ? (touch.clientX ?? touch.pageX) : touch.pageX;
-      const py = Platform.OS === 'web' ? (touch.clientY ?? touch.pageY) : touch.pageY;
-      if (typeof px !== 'number' || typeof py !== 'number') return;
 
-      const origin = gridPaneOriginRef.current;
-      const cellH = scaledCellHeightRef.current || 36;
-      const st = stateRef.current;
-
-      const relX = px - origin.x + scrollXRef.current;
-      const relY = py - (origin.y + cellH) + scrollYRef.current;
-      const colIdx = findOffsetIndex(st.colOffsets, relX);
-      const rowNum = findOffsetIndex(st.rowOffsets, relY) + 1;
-      const hoverCellId = `${colIndexToLetter(colIdx)}${rowNum}`;
-
-      if (hoverCellId === lastDragHoverRef.current) return;
-      lastDragHoverRef.current = hoverCellId;
-      const anchor = touchAnchorRef.current;
-      if (hoverCellId !== anchor) touchDragMovedRef.current = true;
-      st.updateActiveSheet((s) => ({
-        ...s,
-        selectedCell: anchor,
-        selectionEnd: hoverCellId === anchor ? undefined : hoverCellId,
-      }));
-    }, []);
+        dragPointerRef.current = { px, py };
+        if (!dragStartPointerRef.current) {
+          dragStartPointerRef.current = { px, py };
+        }
+        schedulePointerDragUpdate();
+        ensureAutoScrollLoop();
+      },
+      [schedulePointerDragUpdate, ensureAutoScrollLoop]
+    );
 
     const handleRowMouseDown = useCallback(
-      (rowNum: number, startMove: boolean, shiftKey = false) => {
+      (
+        rowNum: number,
+        startMove: boolean,
+        shiftKey = false,
+        point?: { clientX?: number; clientY?: number }
+      ) => {
         const st = stateRef.current;
         setContextMenu(null);
+        refreshWebPaneOrigin();
+        const pt =
+          point && typeof point.clientX === 'number' && typeof point.clientY === 'number'
+            ? { px: point.clientX, py: point.clientY }
+            : null;
         if (startMove && !st.readOnly && st.selectionBounds) {
           const count = st.selectionBounds.maxRow - st.selectionBounds.minRow + 1;
+          dragStartPointerRef.current = pt;
+          dragPointerRef.current = pt;
           moveDragRef.current = {
             kind: 'row',
             startRow: st.selectionBounds.minRow,
@@ -4838,11 +6280,20 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         isDraggingRef.current = true;
         rowDragAnchorRef.current = rowNum;
         dragMovedRef.current = false;
+        dragStartPointerRef.current = pt;
+        dragPointerRef.current = pt;
+        activeSelectionDragRef.current = {
+          kind: 'row',
+          anchorRow: rowNum,
+          focusRow: rowNum,
+          moved: false,
+        };
       },
-      []
+      [refreshWebPaneOrigin]
     );
 
     const handleRowMouseEnter = useCallback((rowNum: number) => {
+      if (dragPointerRef.current) return;
       if (moveDragRef.current && moveDragRef.current.kind === 'row') {
         const drag = moveDragRef.current;
         const maxStart = Math.max(1, stateRef.current.currentRows - drag.count + 1);
@@ -4856,23 +6307,49 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       if (isDraggingRef.current && rowDragAnchorRef.current !== null) {
         const anchorRow = rowDragAnchorRef.current;
         const st = stateRef.current;
+        dragMovedRef.current = true;
+        if (!dragOverlayActiveRef.current) {
+          dragOverlayActiveRef.current = true;
+          setIsDragOverlayActive(true);
+        }
+        const minR = Math.min(anchorRow, rowNum);
+        const maxR = Math.max(anchorRow, rowNum);
         const firstCol = st.colLetters[0] || 'A';
         const lastCol = st.colLetters[st.colLetters.length - 1] || 'Z';
-        dragMovedRef.current = true;
-        st.updateActiveSheet((s) => ({
-          ...s,
-          selectedCell: `${firstCol}${Math.min(anchorRow, rowNum)}`,
-          selectionEnd: `${lastCol}${Math.max(anchorRow, rowNum)}`,
-        }));
+        activeSelectionDragRef.current = { kind: 'row', anchorRow, focusRow: rowNum, moved: true };
+        dragOverlayRef.current?.setPreview(
+          {
+            mode: 'row',
+            anchorCol: 0,
+            anchorRow: minR,
+            focusCol: Math.max(0, st.currentCols - 1),
+            focusRow: maxR,
+          },
+          scrollXRef.current,
+          scrollYRef.current
+        );
+        nameBoxRef.current?.setDragLabel(`${firstCol}${minR}:${lastCol}${maxR}`);
       }
     }, []);
 
     const handleColMouseDown = useCallback(
-      (colIndex: number, startMove: boolean, shiftKey = false) => {
+      (
+        colIndex: number,
+        startMove: boolean,
+        shiftKey = false,
+        point?: { clientX?: number; clientY?: number }
+      ) => {
         const st = stateRef.current;
         setContextMenu(null);
+        refreshWebPaneOrigin();
+        const pt =
+          point && typeof point.clientX === 'number' && typeof point.clientY === 'number'
+            ? { px: point.clientX, py: point.clientY }
+            : null;
         if (startMove && !st.readOnly && st.selectionBounds) {
           const count = st.selectionBounds.maxCol - st.selectionBounds.minCol + 1;
+          dragStartPointerRef.current = pt;
+          dragPointerRef.current = pt;
           moveDragRef.current = {
             kind: 'col',
             startCol: st.selectionBounds.minCol,
@@ -4898,11 +6375,20 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         isDraggingRef.current = true;
         colDragAnchorRef.current = colIndex;
         dragMovedRef.current = false;
+        dragStartPointerRef.current = pt;
+        dragPointerRef.current = pt;
+        activeSelectionDragRef.current = {
+          kind: 'col',
+          anchorCol: colIndex,
+          focusCol: colIndex,
+          moved: false,
+        };
       },
-      []
+      [refreshWebPaneOrigin]
     );
 
     const handleColMouseEnter = useCallback((colIndex: number) => {
+      if (dragPointerRef.current) return;
       if (moveDragRef.current && moveDragRef.current.kind === 'col') {
         const drag = moveDragRef.current;
         const maxStart = Math.max(0, stateRef.current.currentCols - drag.count);
@@ -4919,75 +6405,104 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         const minC = Math.min(anchorCol, colIndex);
         const maxC = Math.max(anchorCol, colIndex);
         dragMovedRef.current = true;
-        st.updateActiveSheet((s) => ({
-          ...s,
-          selectedCell: `${colIndexToLetter(minC)}1`,
-          selectionEnd: `${colIndexToLetter(maxC)}${st.currentRows}`,
-        }));
+        if (!dragOverlayActiveRef.current) {
+          dragOverlayActiveRef.current = true;
+          setIsDragOverlayActive(true);
+        }
+        activeSelectionDragRef.current = {
+          kind: 'col',
+          anchorCol,
+          focusCol: colIndex,
+          moved: true,
+        };
+        dragOverlayRef.current?.setPreview(
+          {
+            mode: 'col',
+            anchorCol: minC,
+            anchorRow: 1,
+            focusCol: maxC,
+            focusRow: st.currentRows,
+          },
+          scrollXRef.current,
+          scrollYRef.current
+        );
+        nameBoxRef.current?.setDragLabel(
+          `${colIndexToLetter(minC)}1:${colIndexToLetter(maxC)}${st.currentRows}`
+        );
       }
     }, []);
 
-    const handleGridTouchEnd = useCallback((e: any) => {
-      // Prevent the compatibility mouse/click sequence after a touch-select or
-      // autofill drag: the just-opened context menu (from the long-press
-      // contextmenu event) sits under the release point and the compat click
-      // would otherwise activate its first item (e.g. Cut) and clear the cell.
-      if (touchSelectingRef.current || moveDragRef.current?.kind === 'autofill') {
-        if (e?.cancelable) e.preventDefault?.();
-      }
-      if (moveDragRef.current && moveDragRef.current.kind === 'autofill') {
-        const drag = moveDragRef.current;
-        moveDragRef.current = null;
-        setAutofillPreviewBounds(null);
-        if (
-          drag.targetBounds.minCol !== drag.sourceBounds.minCol ||
-          drag.targetBounds.maxCol !== drag.sourceBounds.maxCol ||
-          drag.targetBounds.minRow !== drag.sourceBounds.minRow ||
-          drag.targetBounds.maxRow !== drag.sourceBounds.maxRow
-        ) {
-          stateRef.current.commitAutofillRange(drag.sourceBounds, drag.targetBounds);
+    const handleGridTouchEnd = useCallback(
+      (e: any) => {
+        // Prevent the compatibility mouse/click sequence after a touch-select or
+        // autofill drag: the just-opened context menu (from the long-press
+        // contextmenu event) sits under the release point and the compat click
+        // would otherwise activate its first item (e.g. Cut) and clear the cell.
+        if (touchSelectingRef.current || moveDragRef.current?.kind === 'autofill') {
+          if (e?.cancelable) e.preventDefault?.();
         }
-        return;
-      }
-      if (!touchSelectingRef.current) return;
-      const moved = touchDragMovedRef.current;
-      const anchor = touchAnchorRef.current;
-      const holdPoint = touchHoldPointRef.current as { x: number; y: number } | null;
+        stopDragLoops();
+        dragPointerRef.current = null;
+        dragStartPointerRef.current = null;
 
-      touchSelectingRef.current = false;
-      touchAnchorRef.current = null;
-      touchHoldPointRef.current = null;
-      touchDragMovedRef.current = false;
-      lastDragHoverRef.current = null;
-      setIsTouchSelecting(false);
-
-      suppressNextPressRef.current = true;
-      setTimeout(() => {
-        suppressNextPressRef.current = false;
-      }, 350);
-
-      if (!moved && anchor) {
-        const st = stateRef.current;
-        st.commitPendingEdits();
-        const parsed = parseCellId(anchor);
-        if (parsed) {
-          // Web (mobile browsers): anchor the menu at the long-press point.
-          // Native keeps the centered placement (0,0 clamped by the renderer).
-          const hold = holdPoint;
-          const isWebHold = Platform.OS === 'web';
-          setContextMenu({
-            kind: 'cell',
-            x: isWebHold && hold ? hold.x : 0,
-            y: isWebHold && hold ? hold.y : 0,
-            targetRow: parsed.row,
-            targetCol: parsed.colIndex,
-          });
-          menuOpenedAtRef.current = Date.now();
-          menuOpenedViaTouchRef.current = true;
-          lastMenuCellIdRef.current = anchor;
+        if (moveDragRef.current && moveDragRef.current.kind === 'autofill') {
+          const drag = moveDragRef.current;
+          moveDragRef.current = null;
+          clearDragVisuals();
+          setIsTouchSelecting(false);
+          setAutofillPreviewBounds(null);
+          if (
+            drag.targetBounds.minCol !== drag.sourceBounds.minCol ||
+            drag.targetBounds.maxCol !== drag.sourceBounds.maxCol ||
+            drag.targetBounds.minRow !== drag.sourceBounds.minRow ||
+            drag.targetBounds.maxRow !== drag.sourceBounds.maxRow
+          ) {
+            stateRef.current.commitAutofillRange(drag.sourceBounds, drag.targetBounds);
+          }
+          return;
         }
-      }
-    }, []);
+        if (!touchSelectingRef.current) return;
+        const moved = touchDragMovedRef.current || Boolean(activeSelectionDragRef.current?.moved);
+        const anchor = touchAnchorRef.current;
+        const holdPoint = touchHoldPointRef.current as { x: number; y: number } | null;
+
+        touchSelectingRef.current = false;
+        touchAnchorRef.current = null;
+        touchHoldPointRef.current = null;
+        touchDragMovedRef.current = false;
+        lastDragHoverRef.current = null;
+        setIsTouchSelecting(false);
+        commitSelectionDrag();
+
+        suppressNextPressRef.current = true;
+        setTimeout(() => {
+          suppressNextPressRef.current = false;
+        }, 350);
+
+        if (!moved && anchor) {
+          const st = stateRef.current;
+          st.commitPendingEdits();
+          const parsed = parseCellId(anchor);
+          if (parsed) {
+            // Web (mobile browsers): anchor the menu at the long-press point.
+            // Native keeps the centered placement (0,0 clamped by the renderer).
+            const hold = holdPoint;
+            const isWebHold = Platform.OS === 'web';
+            setContextMenu({
+              kind: 'cell',
+              x: isWebHold && hold ? hold.x : 0,
+              y: isWebHold && hold ? hold.y : 0,
+              targetRow: parsed.row,
+              targetCol: parsed.colIndex,
+            });
+            menuOpenedAtRef.current = Date.now();
+            menuOpenedViaTouchRef.current = true;
+            lastMenuCellIdRef.current = anchor;
+          }
+        }
+      },
+      [stopDragLoops, clearDragVisuals, commitSelectionDrag]
+    );
 
     const handleOpenCellContextMenu = useCallback(
       (cellId: string, clientX: number, clientY: number, viaTouch?: boolean) => {
@@ -5025,9 +6540,14 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     const handleOpenColMenu = useCallback(
       (col: string, colIndex: number, clientX: number, clientY: number, viaTouch?: boolean) => {
         // RN Web fires onPress after onLongPress on release; consume it so the
-        // header press doesn't immediately dismiss this menu. Touch only:
-        // desktop right-click must not poison the next header press.
-        if (viaTouch) suppressNextPressRef.current = true;
+        // header press doesn't immediately dismiss this menu. Touch-web only:
+        // native mobile doesn't emit a compat press and desktop right-click must not suppress.
+        if (viaTouch && Platform.OS === 'web') {
+          suppressNextPressRef.current = true;
+          setTimeout(() => {
+            suppressNextPressRef.current = false;
+          }, 350);
+        }
         const st = stateRef.current;
         st.commitPendingEdits();
         const b = st.selectionBounds;
@@ -5060,7 +6580,12 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     );
 
     const handleOpenRowMenu = useCallback((rowNum: number, clientX: number, clientY: number, viaTouch?: boolean) => {
-      if (viaTouch) suppressNextPressRef.current = true;
+      if (viaTouch && Platform.OS === 'web') {
+        suppressNextPressRef.current = true;
+        setTimeout(() => {
+          suppressNextPressRef.current = false;
+        }, 350);
+      }
       const st = stateRef.current;
       st.commitPendingEdits();
       const b = st.selectionBounds;
@@ -5097,9 +6622,14 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         suppressNextPressRef.current = false;
         return;
       }
-      // Compatibility press right after a long-press release on this cell must
+      // Compatibility press right after a long-press release on this cell (web touch) must
       // not dismiss the just-opened context menu (or start an edit).
-      if (menuOpenedViaTouchRef.current && Date.now() - menuOpenedAtRef.current < 800 && lastMenuCellIdRef.current === cellId) {
+      if (
+        Platform.OS === 'web' &&
+        menuOpenedViaTouchRef.current &&
+        Date.now() - menuOpenedAtRef.current < 800 &&
+        lastMenuCellIdRef.current === cellId
+      ) {
         return;
       }
       setContextMenu(null);
@@ -5107,6 +6637,9 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       if (st.activePopover !== 'none') setActivePopover('none');
 
       if (tryUpdateFormulaPointRef(cellId)) {
+        if (Platform.OS !== 'web' && isFormulaBarFocusedRef.current) {
+          setTimeout(() => formulaInputRef.current?.focus?.(), 20);
+        }
         st.focusGridContainer();
         return;
       }
@@ -5145,7 +6678,18 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         }
       }
 
-      if (st.editingCell && st.editingCell !== cellId) {
+      const wasInlineEditingOther = Boolean(st.editingCell && st.editingCell !== cellId);
+      const wasFormulaFocusedOther = Boolean(
+        Platform.OS !== 'web' && isFormulaBarFocusedRef.current && st.selectedCell !== cellId
+      );
+
+      if (wasInlineEditingOther) {
+        if (Platform.OS !== 'web') {
+          suppressBlurExitRef.current = true;
+          setTimeout(() => {
+            suppressBlurExitRef.current = false;
+          }, 260);
+        }
         st.commitPendingEdits();
       } else if (formulaDraftRef.current !== null && st.selectedCell !== cellId) {
         st.commitPendingEdits();
@@ -5169,7 +6713,14 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         return curSheet ? isCellLockedOnSheet(curSheet, cellId) : false;
       })();
 
-      if ((alreadySelected || isSecondTap) && !st.readOnly && !editLocked) {
+      if (
+        (alreadySelected || isSecondTap || (Platform.OS !== 'web' && wasInlineEditingOther)) &&
+        !st.readOnly &&
+        !editLocked
+      ) {
+        if (Platform.OS !== 'web' && wasInlineEditingOther) {
+          st.selectCellTarget(cellId, false, false);
+        }
         const val = st.data[cellId] || '';
         inlineTextRef.current = val;
         setInlineText(val);
@@ -5179,6 +6730,12 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       }
 
       st.selectCellTarget(cellId, false, false);
+      if (wasFormulaFocusedOther) {
+        const val = st.data[cellId] || '';
+        formulaDraftRef.current = val;
+        setFormulaDraft(val);
+        setTimeout(() => formulaInputRef.current?.focus?.(), 20);
+      }
       st.focusGridContainer();
     }, []);
 
@@ -5201,19 +6758,43 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         return;
       }
 
+      if (Platform.OS !== 'web') {
+        suppressBlurExitRef.current = true;
+        setTimeout(() => {
+          suppressBlurExitRef.current = false;
+        }, 260);
+      }
+
       st.commitPendingEdits();
       const parsed = parseCellId(current);
       if (parsed) {
+        let nextCellId: string | null = null;
         if (key === 'Enter') {
           const nextRow = shiftKey
             ? Math.max(1, parsed.row - 1)
             : Math.min(st.currentRows, parsed.row + 1);
-          st.selectCellTarget(`${parsed.col}${nextRow}`, false, true);
+          nextCellId = `${parsed.col}${nextRow}`;
         } else if (key === 'Tab') {
           const nextCol = shiftKey
             ? Math.max(0, parsed.colIndex - 1)
             : Math.min(st.currentCols - 1, parsed.colIndex + 1);
-          st.selectCellTarget(`${colIndexToLetter(nextCol)}${parsed.row}`, false, true);
+          nextCellId = `${colIndexToLetter(nextCol)}${parsed.row}`;
+        }
+        if (nextCellId) {
+          st.selectCellTarget(nextCellId, false, true);
+          if (Platform.OS !== 'web' && !st.readOnly) {
+            const curSheet = sheetsRef.current.find((s) => s.id === activeSheetIdRef.current);
+            const locked = curSheet ? isCellLockedOnSheet(curSheet, nextCellId) : false;
+            if (!locked) {
+              const nextVal = curSheet?.data[nextCellId] || '';
+              inlineTextRef.current = nextVal;
+              setInlineText(nextVal);
+              editingCellRef.current = nextCellId;
+              setEditingCell(nextCellId);
+              setTimeout(() => inlineInputRef.current?.focus?.(), 30);
+              return;
+            }
+          }
         }
       }
       st.focusGridContainer();
@@ -5221,6 +6802,16 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
     const handleBlurInline = useCallback(() => {
       if (formulaPointRef.current) return;
+      if (
+        Platform.OS !== 'web' &&
+        (suppressBlurExitRef.current ||
+          activePopoverRef.current !== 'none' ||
+          toolModalRef.current !== null ||
+          contextMenuRef.current !== null)
+      ) {
+        stateRef.current.commitPendingEdits(true);
+        return;
+      }
       stateRef.current.commitPendingEdits();
     }, []);
 
@@ -5300,7 +6891,16 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           const nextRow = shiftKey
             ? Math.max(1, parsed.row - 1)
             : Math.min(currentRows, parsed.row + 1);
-          selectCellTarget(`${parsed.col}${nextRow}`, false, true);
+          const nextCellId = `${parsed.col}${nextRow}`;
+          selectCellTarget(nextCellId, false, true);
+          if (Platform.OS !== 'web') {
+            const curSheet = sheetsRef.current.find((s) => s.id === activeSheetIdRef.current);
+            const nextVal = curSheet?.data[nextCellId] || '';
+            formulaDraftRef.current = nextVal;
+            setFormulaDraft(nextVal);
+            setTimeout(() => formulaInputRef.current?.focus?.(), 20);
+            return;
+          }
         }
         focusGridContainer();
       },
@@ -5902,11 +7502,35 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
       const TD = (globalThis as any).TextDecoder;
       if (typeof TD === 'function') {
-        return new TD('utf-8').decode(bytes);
+        try {
+          return new TD('utf-8').decode(bytes);
+        } catch {
+          // fall through to manual UTF-8 decoder
+        }
       }
       let out = '';
-      for (let i = 0; i < bytes.length; i++) {
-        out += String.fromCharCode(bytes[i]);
+      let i = 0;
+      while (i < bytes.length) {
+        const b1 = bytes[i++];
+        if (b1 < 0x80) {
+          out += String.fromCharCode(b1);
+        } else if (b1 >= 0xc0 && b1 < 0xe0 && i < bytes.length) {
+          const b2 = bytes[i++];
+          out += String.fromCharCode(((b1 & 0x1f) << 6) | (b2 & 0x3f));
+        } else if (b1 >= 0xe0 && b1 < 0xf0 && i + 1 < bytes.length) {
+          const b2 = bytes[i++];
+          const b3 = bytes[i++];
+          out += String.fromCharCode(((b1 & 0x0f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f));
+        } else if (b1 >= 0xf0 && i + 2 < bytes.length) {
+          const b2 = bytes[i++];
+          const b3 = bytes[i++];
+          const b4 = bytes[i++];
+          const cp =
+            (((b1 & 0x07) << 18) | ((b2 & 0x3f) << 12) | ((b3 & 0x3f) << 6) | (b4 & 0x3f)) - 0x10000;
+          out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff));
+        } else {
+          out += String.fromCharCode(b1);
+        }
       }
       return out;
     }, []);
@@ -6427,7 +8051,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     const applyFormatToSelection = useCallback(
       (updater: (prevFmt: CellFormat) => CellFormat) => {
         if (readOnly) return;
-        commitPendingEdits();
+        const keepEditing = Boolean(editingCellRef.current || isFormulaBarFocusedRef.current);
+        commitPendingEdits(keepEditing);
         const targetIds = getSelectedCellIds(selectedCell, selectionEnd);
         updateActiveSheet((s) => {
           const nextFormats = { ...s.formats };
@@ -6443,7 +8068,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     const applyBorderToSelection = useCallback(
       (mode: CellBorderType, explicitColor?: string) => {
         if (readOnly) return;
-        commitPendingEdits();
+        const keepEditing = Boolean(editingCellRef.current || isFormulaBarFocusedRef.current);
+        commitPendingEdits(keepEditing);
         const b = selectionBounds || {
           minCol: selectedParsed?.colIndex ?? 0,
           maxCol: selectedParsed?.colIndex ?? 0,
@@ -6574,6 +8200,9 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
     const clearFormattingOnSelection = useCallback(() => {
       if (readOnly) return;
+      updateStickyTextColor(null);
+      const keepEditing = Boolean(editingCellRef.current || isFormulaBarFocusedRef.current);
+      if (keepEditing) commitPendingEdits(true);
       const targetIds = getSelectedCellIds(selectedCell, selectionEnd);
       updateActiveSheet((s) => {
         const nextFormats = { ...s.formats };
@@ -6582,7 +8211,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         }
         return { ...s, formats: nextFormats };
       }, true);
-    }, [readOnly, selectedCell, selectionEnd, updateActiveSheet]);
+    }, [readOnly, selectedCell, selectionEnd, updateActiveSheet, updateStickyTextColor, commitPendingEdits]);
 
     const activeFormat = formats[selectedCell] || {};
 
@@ -6781,6 +8410,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
     const handleToggleWrap = useCallback(() => {
       if (readOnly) return;
+      const keepEditing = Boolean(editingCellRef.current || isFormulaBarFocusedRef.current);
+      if (keepEditing) commitPendingEdits(true);
       const turningOn = !formats[selectedCell]?.wrapText;
       const ids = getSelectedCellIds(selectedCell, selectionEnd);
       updateActiveSheet((s) => {
@@ -6825,7 +8456,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         }
         return { ...s, formats: nextFormats, rowHeights: mergedHeights };
       }, true);
-    }, [readOnly, formats, selectedCell, selectionEnd, computedValues, cellWidth, cellHeight, updateActiveSheet]);
+    }, [readOnly, formats, selectedCell, selectionEnd, computedValues, cellWidth, cellHeight, updateActiveSheet, commitPendingEdits]);
 
     const handleToggleMerge = useCallback(() => {
       if (readOnly) return;
@@ -7042,7 +8673,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       (sheetId: string) => {
         // A tab long-press opens the sheet menu; the release press that follows
         // (RN Web fires onPress after onLongPress) must not switch/close it.
-        if (Date.now() - sheetLongPressAtRef.current < 800) return;
+        if (Platform.OS === 'web' && Date.now() - sheetLongPressAtRef.current < 800) return;
         if (sheetId === activeSheetIdRef.current) return;
         const activeFormula = editingCellRef.current
           ? inlineTextRef.current
@@ -7193,10 +8824,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
     // --- Name Box Navigation ---
 
-    const handleNameBoxSubmit = useCallback(() => {
+    const handleNameBoxSubmit = useCallback((rawInput: string) => {
       setIsNameBoxFocused(false);
       commitPendingEdits();
-      const val = nameBoxText.trim().toUpperCase();
+      const val = rawInput.trim().toUpperCase();
       if (val.includes(':')) {
         const [a, b] = val.split(':');
         const pa = parseCellId(a);
@@ -7228,11 +8859,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       ) {
         selectCellTarget(parsed.cellId, false, true);
         focusGridContainer();
-      } else {
-        setNameBoxText(formatSelectionLabel(selectedCell, selectionEnd));
       }
     }, [
-      nameBoxText,
       commitPendingEdits,
       currentRows,
       currentCols,
@@ -7240,8 +8868,6 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       scrollToCellIfNeeded,
       focusGridContainer,
       selectCellTarget,
-      selectedCell,
-      selectionEnd,
     ]);
 
     // --- Web Keyboard Navigation ---
@@ -7679,27 +9305,107 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       computedValues,
     ]);
 
-    const rangeStats = useMemo(() => {
-      if (!selectionEnd || selectionEnd === selectedCell) return null;
-      const ids = getSelectedCellIds(selectedCell, selectionEnd);
-      if (ids.length <= 1 || ids.length > 5000) return null;
-      const statsCol = (() => {
-        let s = 0;
-        let c = 0;
-        for (const id of ids) {
-          const val = computedValues[id] ?? data[id] ?? '';
-          if (!val) continue;
-          const n = Number(String(val).replace(/[($₹€£¥,%\s)]/g, ''));
-          if (String(val).trim() && /^\s*[+-]?[$₹€£¥]?[\d,.]+%?\s*$|^\([$₹€£¥]?[\d,.]+%?\)$/.test(String(val).trim()) && !isNaN(n) && isFinite(n)) {
-            const neg = String(val).trim().startsWith('(') && String(val).trim().endsWith(')');
-            s += neg ? -n : n;
-            c++;
+    const mergedInfoByCell = useMemo(() => {
+      const merged = activeSheet.mergedCells;
+      if (!merged || merged.length === 0) return EMPTY_MERGED_INFO_MAP;
+      const map = new Map<string, MergedCellMeta>();
+      for (const m of merged) {
+        const b = parseRangeLabel(`${m.start}:${m.end}`);
+        if (!b) continue;
+        let spanW = 0;
+        for (let c = b.minCol; c <= b.maxCol; c++) spanW += scaledColWidths[c] ?? 108;
+        let spanH = 0;
+        for (let r = b.minRow; r <= b.maxRow; r++) {
+          spanH += scaledRowHeights[r - 1] ?? scaledCellHeight;
+        }
+        const anchorId = `${colIndexToLetter(b.minCol)}${b.minRow}`;
+        for (let c = b.minCol; c <= b.maxCol; c++) {
+          for (let r = b.minRow; r <= b.maxRow; r++) {
+            const id = `${colIndexToLetter(c)}${r}`;
+            map.set(id, {
+              covered: id !== anchorId,
+              anchor: id === anchorId,
+              spanW,
+              spanH,
+            });
           }
         }
-        return { sum: s, numCount: c };
-      })();
-      const numCount = statsCol.numCount;
-      const sum = statsCol.sum;
+      }
+      return map;
+    }, [activeSheet.mergedCells, scaledColWidths, scaledRowHeights, scaledCellHeight]);
+
+    const conditionalBounds = useMemo(() => {
+      const rules = activeSheet.conditionalFormats;
+      if (!rules || rules.length === 0) return EMPTY_CONDITIONAL_BOUNDS;
+      return rules.map((rule) => ({
+        rule,
+        bounds: parseRangeLabel(rule.range),
+      }));
+    }, [activeSheet.conditionalFormats]);
+
+    const rangeStats = useMemo(() => {
+      if (!selectionEnd || selectionEnd === selectedCell) return null;
+      const pa = parseCellId(selectedCell);
+      const pb = parseCellId(selectionEnd);
+      if (!pa || !pb) return null;
+      const b: RangeBounds = {
+        minCol: Math.min(pa.colIndex, pb.colIndex),
+        maxCol: Math.max(pa.colIndex, pb.colIndex),
+        minRow: Math.min(pa.row, pb.row),
+        maxRow: Math.max(pa.row, pb.row),
+      };
+      const area = (b.maxCol - b.minCol + 1) * (b.maxRow - b.minRow + 1);
+      if (area <= 1 || area > 5000) return null;
+
+      let sum = 0;
+      let numCount = 0;
+      const accumVal = (raw: string | undefined) => {
+        if (!raw) return;
+        const trimmed = String(raw).trim();
+        if (
+          !trimmed ||
+          !(
+            /^[+-]?[$₹€£¥]?[\d,.]+%?$/.test(trimmed) ||
+            /^\([$₹€£¥]?[\d,.]+%?\)$/.test(trimmed)
+          )
+        ) {
+          return;
+        }
+        const n = Number(trimmed.replace(/[($₹€£¥,%\s)]/g, ''));
+        if (!isNaN(n) && isFinite(n)) {
+          const neg = trimmed.startsWith('(') && trimmed.endsWith(')');
+          sum += neg ? -n : n;
+          numCount++;
+        }
+      };
+
+      const dataKeys = Object.keys(data);
+      const compKeys = Object.keys(computedValues);
+      if (dataKeys.length + compKeys.length < area * 0.5) {
+        const visited = compKeys.length > 0 ? new Set<string>() : null;
+        for (let i = 0; i < compKeys.length; i++) {
+          const id = compKeys[i];
+          if (isCellInBounds(id, b)) {
+            visited?.add(id);
+            accumVal(computedValues[id] ?? data[id]);
+          }
+        }
+        for (let i = 0; i < dataKeys.length; i++) {
+          const id = dataKeys[i];
+          if (visited?.has(id)) continue;
+          if (isCellInBounds(id, b)) {
+            accumVal(computedValues[id] ?? data[id]);
+          }
+        }
+      } else {
+        for (let r = b.minRow; r <= b.maxRow; r++) {
+          for (let c = b.minCol; c <= b.maxCol; c++) {
+            const id = `${colIndexToLetter(c)}${r}`;
+            accumVal(computedValues[id] ?? data[id]);
+          }
+        }
+      }
+
       if (numCount === 0) return null;
       const avg = sum / numCount;
       return {
@@ -7714,19 +9420,26 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     // Render row item for FlatList
     const renderGridRow = useCallback(
       ({ item: rowNum }: { item: number }) => {
+        const suppressStaticSel = isDragOverlayActive;
         const selectedCol =
-          selectedParsed && selectedParsed.row === rowNum ? selectedParsed.colIndex : -1;
+          !suppressStaticSel && selectedParsed && selectedParsed.row === rowNum
+            ? selectedParsed.colIndex
+            : -1;
         const isMultiRange =
+          !suppressStaticSel &&
           selectionBounds !== null &&
           (selectionBounds.maxCol > selectionBounds.minCol ||
             selectionBounds.maxRow > selectionBounds.minRow);
         const rangeCornerCol =
-          selectionBounds && selectionBounds.maxRow === rowNum ? selectionBounds.maxCol : -1;
+          !suppressStaticSel && selectionBounds && selectionBounds.maxRow === rowNum
+            ? selectionBounds.maxCol
+            : -1;
         const inDrop =
           dropPreviewBounds !== null &&
           rowNum >= dropPreviewBounds.minRow &&
           rowNum <= dropPreviewBounds.maxRow;
         const inAutofill =
+          !suppressStaticSel &&
           autofillPreviewBounds !== null &&
           rowNum >= autofillPreviewBounds.minRow &&
           rowNum <= autofillPreviewBounds.maxRow;
@@ -7735,6 +9448,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         const rowEditingText = editingCol !== -1 ? inlineText : '';
 
         const inRange =
+          !suppressStaticSel &&
           selectionBounds !== null &&
           rowNum >= selectionBounds.minRow &&
           rowNum <= selectionBounds.maxRow;
@@ -7752,10 +9466,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             visibleColEnd={colWindow.end}
             colLetters={colLetters}
             colWidths={scaledColWidths}
-            scaledRowHeights={scaledRowHeights}
             showFormulas={showFormulas}
-            conditionalFormats={activeSheet.conditionalFormats}
-            mergedCells={activeSheet.mergedCells}
+            conditionalBounds={conditionalBounds}
+            mergedInfoByCell={mergedInfoByCell}
+            isCompact={isCompact}
             leftSpacerWidth={headerLeftSpacer}
             cellHeight={scaledRowHeights[rowNum - 1] ?? scaledCellHeight}
             data={data}
@@ -7766,6 +9480,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             rangeCornerCol={rangeCornerCol}
             editingCol={editingCol}
             editingText={rowEditingText}
+            stickyTextColor={editingCol !== -1 ? stickyTextColor : null}
+            inlineInputRef={editingCol !== -1 ? inlineInputRef : undefined}
             rangeMinCol={inRange && selectionBounds ? selectionBounds.minCol : -1}
             rangeMaxCol={inRange && selectionBounds ? selectionBounds.maxCol : -1}
             rangeRowEdgeMask={rangeRowEdgeMask}
@@ -7790,6 +9506,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         );
       },
       [
+        isDragOverlayActive,
         colWindow.start,
         colWindow.end,
         colLetters,
@@ -7803,6 +9520,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         selectedParsed,
         editingParsed,
         inlineText,
+        stickyTextColor,
         selectionBounds,
         readOnly,
         collaboratorsByCell,
@@ -7820,8 +9538,9 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         handleInlineKeyAction,
         handleBlurInline,
         showFormulas,
-        activeSheet.conditionalFormats,
-        activeSheet.mergedCells,
+        conditionalBounds,
+        mergedInfoByCell,
+        isCompact,
       ]
     );
 
@@ -8179,7 +9898,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           }
         : undefined;
       tool.onPress(evt);
-    }, []);
+      restoreEditFocusIfPending();
+    }, [restoreEditFocusIfPending]);
 
     // --- Horizontal scrollers (toolbar / chips): wheel + mouse-drag sliding on web ---
     const toolbarScrollRef = useRef<any>(null);
@@ -8403,6 +10123,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         <View
           ref={containerRef}
           collapsable={false}
+          onLayout={Platform.OS !== 'web' ? measureContainerBottom : undefined}
           style={[
             { flex: 1 },
             Platform.OS === 'web' && ({ outlineStyle: 'none' } as any),
@@ -8414,6 +10135,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           <View
             style={[
               styles.toolbarBar,
+              isCompact && { paddingHorizontal: 6, gap: 4 },
               {
                 backgroundColor: palette.toolbarBg,
                 borderBottomColor: 'transparent',
@@ -8423,14 +10145,18 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             <ScrollView
               ref={toolbarScrollRef}
               horizontal
+              keyboardShouldPersistTaps="always"
               showsHorizontalScrollIndicator={false}
               scrollEventThrottle={16}
               onScroll={(e: any) => {
                 toolbarScrollXRef.current = e.nativeEvent.contentOffset.x;
               }}
-              contentContainerStyle={styles.toolbarScrollContent}
+              contentContainerStyle={[
+                styles.toolbarScrollContent,
+                isCompact && { gap: 3, paddingRight: 8 },
+              ]}
               style={[
-                { flex: 1 },
+                { flex: 1, overflow: 'hidden' },
                 Platform.OS === 'web' ? ({ cursor: 'grab' } as any) : undefined,
               ]}
               {...(Platform.OS === 'web'
@@ -8846,6 +10572,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 label="Text color"
                 onPress={(e) => {
                   capturePopoverAnchor(e, 'below');
+                  if (activePopover !== 'textColor') beginFormatModalPreserveEdit();
                   setActivePopover(activePopover === 'textColor' ? 'none' : 'textColor');
                 }}
                 onShowTooltip={handleShowTooltip}
@@ -8859,7 +10586,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                   <View
                     style={[
                       styles.colorUnderline,
-                      { backgroundColor: activeFormat.textColor || palette.cellText },
+                      {
+                        backgroundColor:
+                          activeFormat.textColor || stickyTextColor || palette.cellText,
+                      },
                     ]}
                   />
                 </View>
@@ -8869,6 +10599,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 label="Fill color"
                 onPress={(e) => {
                   capturePopoverAnchor(e, 'below');
+                  if (activePopover !== 'fillColor') beginFormatModalPreserveEdit();
                   setActivePopover(activePopover === 'fillColor' ? 'none' : 'fillColor');
                 }}
                 onShowTooltip={handleShowTooltip}
@@ -8892,6 +10623,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 label="Cell borders"
                 onPress={(e) => {
                   capturePopoverAnchor(e, 'below');
+                  if (activePopover !== 'borders') beginFormatModalPreserveEdit();
                   setActivePopover(activePopover === 'borders' ? 'none' : 'borders');
                 }}
                 onShowTooltip={handleShowTooltip}
@@ -8960,6 +10692,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                           : null;
                       }
                       capturePopoverAnchor(e, 'below');
+                      if (!isMenuOpen) beginFormatModalPreserveEdit();
                       setActivePopover(isMenuOpen ? 'none' : group.key);
                     }}
                     onShowTooltip={handleShowTooltip}
@@ -8971,8 +10704,6 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                           : 'transparent',
                         borderColor: 'transparent',
                       },
-                      // Mobile: groups first (basics scroll after them) so Format/Insert/Data/Tools are reachable without hunting
-                      isCompact && { order: -1 },
                     ]}
                   >
                     <Text
@@ -9151,6 +10882,18 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
             </ScrollView>
 
+            {(showToolbarToggle || showThemeToggle) && (
+              <View
+                style={[
+                  styles.toolDivider,
+                  {
+                    backgroundColor: palette.toolbarDivider,
+                    marginHorizontal: isCompact ? 1 : 3,
+                  },
+                ]}
+              />
+            )}
+
             {/* Hide toolbar — grid takes the whole space; restore pill appears when hidden */}
             {showToolbarToggle && (
               <ToolButton
@@ -9192,8 +10935,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           </View>
         )}
 
-        {/* Floating restore pill — shown only while the toolbar is hidden */}
-        {showToolbar && showToolbarToggle && toolbarHidden && (
+        {/* Floating restore pill — shown only when BOTH toolbar and formulaBar are hidden (otherwise inline in formulaBar) */}
+        {showToolbar && showToolbarToggle && toolbarHidden && !showFormulaBar && (
           <ToolButton
             label="Show toolbar"
             shortcut="Ctrl+Shift+H"
@@ -9202,7 +10945,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             style={[
               styles.toolbarRestorePill,
               {
-                top: showFormulaBar ? 48 : 10,
+                bottom: (showSheetTabs ? (isCompact ? 92 : 54) : 12) + effectiveBottomInset,
                 backgroundColor: palette.toolbarBtnBg,
                 borderColor: palette.toolbarBorder,
               },
@@ -9261,6 +11004,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             <ScrollView
               ref={chipsScrollRef}
               horizontal
+              keyboardShouldPersistTaps="handled"
               showsHorizontalScrollIndicator={false}
               scrollEventThrottle={16}
               onScroll={(e: any) => {
@@ -9302,6 +11046,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             <ScrollView
               style={styles.formulasHelpList}
               contentContainerStyle={styles.formulasHelpScroll}
+              keyboardShouldPersistTaps="handled"
               showsVerticalScrollIndicator
               nestedScrollEnabled
               {...(Platform.OS === 'web'
@@ -9373,45 +11118,28 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           <View
             style={[
               styles.formulaBar,
+              isCompact && { paddingHorizontal: 8 },
               {
                 backgroundColor: palette.formulaBarBg,
                 borderBottomColor: palette.border,
               },
             ]}
           >
-            <View
-              style={[
-                styles.nameBoxContainer,
-                {
-                  backgroundColor: 'transparent',
-                  borderRightColor: palette.toolbarDivider,
-                },
-                isCompact && { width: 50, height: 24 },
-              ]}
-            >
-              <TextInput
-                value={nameBoxText}
-                onChangeText={setNameBoxText}
-                onFocus={() => setIsNameBoxFocused(true)}
-                onBlur={handleNameBoxSubmit}
-                onSubmitEditing={handleNameBoxSubmit}
-                autoCapitalize="characters"
-                autoCorrect={false}
-                style={[
-                  styles.nameBoxInput,
-                  { color: palette.cellText },
-                  // 16px on compact stops iOS Safari focus-zoom (inputs <16px zoom)
-                  isCompact && { fontSize: 16 },
-                  Platform.OS === 'web' && ({ outlineStyle: 'none' } as any),
-                ]}
-              />
-            </View>
+            <NameBoxField
+              ref={nameBoxRef}
+              selectionLabel={formatSelectionLabel(selectedCell, selectionEnd)}
+              isFocused={isNameBoxFocused}
+              isCompact={isCompact}
+              palette={palette}
+              onFocusChange={setIsNameBoxFocused}
+              onSubmitAddress={handleNameBoxSubmit}
+            />
 
             <Text
               style={[
                 styles.fxLabel,
                 { color: palette.mutedText },
-                isCompact && { width: 24, fontSize: 13 },
+                isCompact && { width: 22, fontSize: 13 },
               ]}
             >
               fx
@@ -9420,6 +11148,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             <View
               style={[
                 styles.formulaInputBox,
+                isCompact && { paddingHorizontal: 6 },
                 {
                   backgroundColor: 'transparent',
                   borderBottomColor: isFormulaBarFocused ? resolvedAccent : 'transparent',
@@ -9430,6 +11159,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 ref={formulaInputRef}
                 value={displayedFormulaBarValue}
                 onChangeText={handleFormulaBarChange}
+                blurOnSubmit={Platform.OS === 'web'}
                 {...(Platform.OS === 'web'
                   ? ({
                       onCompositionStart: () => {
@@ -9446,6 +11176,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                     formulaDraftRef.current = raw;
                     setFormulaDraft(raw);
                   }
+                  isFormulaBarFocusedRef.current = true;
                   setIsFormulaBarFocused(true);
                 }}
                 onKeyPress={(e: any) => {
@@ -9466,6 +11197,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                     setFormulaDraft(null);
                     editingCellRef.current = null;
                     setEditingCell(null);
+                    isFormulaBarFocusedRef.current = false;
                     setIsFormulaBarFocused(false);
                     focusGridContainer();
                   }
@@ -9481,8 +11213,19 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                   if (formulaEnterHandledRef.current) {
                     formulaEnterHandledRef.current = false;
                   } else if (!formulaPointRef.current) {
+                    if (
+                      Platform.OS !== 'web' &&
+                      (suppressBlurExitRef.current ||
+                        activePopoverRef.current !== 'none' ||
+                        toolModalRef.current !== null ||
+                        contextMenuRef.current !== null)
+                    ) {
+                      commitPendingEdits(true);
+                      return;
+                    }
                     commitPendingEdits();
                   }
+                  isFormulaBarFocusedRef.current = false;
                   setIsFormulaBarFocused(false);
                 }}
                 editable={!readOnly}
@@ -9498,7 +11241,9 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 style={[
                   styles.formulaInput,
                   { color: palette.cellText },
-                  isCompact && { fontSize: 16 },
+                  isCompact && Platform.OS === 'web' && { fontSize: 16 },
+                  Platform.OS === 'android' &&
+                    ({ textAlignVertical: 'center', includeFontPadding: false } as any),
                   Platform.OS === 'web' && ({ outlineStyle: 'none' } as any),
                 ]}
               />
@@ -9518,6 +11263,48 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                   = {liveFormulaPreview}
                 </Text>
               </View>
+            )}
+
+            {Platform.OS !== 'web' && (editingCell !== null || isFormulaBarFocused) && (
+              <TouchableOpacity
+                onPress={() => {
+                  pendingEditRestoreRef.current = null;
+                  suppressBlurExitRef.current = false;
+                  commitPendingEdits();
+                  formulaInputRef.current?.blur?.();
+                  isFormulaBarFocusedRef.current = false;
+                  setIsFormulaBarFocused(false);
+                  Keyboard.dismiss();
+                }}
+                accessibilityLabel="Done editing"
+                style={[
+                  styles.formulaDoneBtn,
+                  { backgroundColor: resolvedAccent },
+                ]}
+              >
+                <CheckIcon color="#ffffff" size={15} />
+              </TouchableOpacity>
+            )}
+
+            {showToolbar && showToolbarToggle && toolbarHidden && (
+              <ToolButton
+                label="Show toolbar"
+                shortcut="Ctrl+Shift+H"
+                onPress={handleToggleToolbarHidden}
+                onShowTooltip={handleShowTooltip}
+                style={[
+                  styles.formulaRestoreBtn,
+                  {
+                    backgroundColor: palette.toolbarBg,
+                    borderColor: palette.toolbarBorder,
+                  },
+                ]}
+              >
+                <ShowToolbarIcon color={palette.toolbarIcon} size={15} />
+                <Text style={[styles.toolbarRestorePillText, { color: palette.toolbarIcon }]}>
+                  Toolbar
+                </Text>
+              </ToolButton>
             )}
           </View>
         )}
@@ -9564,6 +11351,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           return (
             <ScrollView
               horizontal
+              keyboardShouldPersistTaps="always"
               showsHorizontalScrollIndicator={false}
               style={[
                 styles.validationBar,
@@ -9634,11 +11422,12 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                   width={scaledHeaderWidth}
                   height={scaledRowHeights[rowNum - 1] ?? scaledCellHeight}
                   isActive={
+                    !isDragOverlayActive &&
                     selectionBounds !== null &&
                     rowNum >= selectionBounds.minRow &&
                     rowNum <= selectionBounds.maxRow
                   }
-                  isPrimaryRow={selectedParsed?.row === rowNum}
+                  isPrimaryRow={!isDragOverlayActive && selectedParsed?.row === rowNum}
                   isDropRowTarget={dropRowTarget === rowNum}
                   palette={palette}
                   onPressRow={handlePressRowHeader}
@@ -9653,6 +11442,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             <ScrollView
               ref={rowHeaderScrollRef}
               scrollEnabled={false}
+              keyboardShouldPersistTaps="always"
               showsVerticalScrollIndicator={false}
               contentContainerStyle={styles.gridVerticalPadding}
             >
@@ -9664,11 +11454,12 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                   width={scaledHeaderWidth}
                   height={scaledRowHeights[rowNum - 1] ?? scaledCellHeight}
                   isActive={
+                    !isDragOverlayActive &&
                     selectionBounds !== null &&
                     rowNum >= selectionBounds.minRow &&
                     rowNum <= selectionBounds.maxRow
                   }
-                  isPrimaryRow={selectedParsed?.row === rowNum}
+                  isPrimaryRow={!isDragOverlayActive && selectedParsed?.row === rowNum}
                   isDropRowTarget={dropRowTarget === rowNum}
                   palette={palette}
                   onPressRow={handlePressRowHeader}
@@ -9687,7 +11478,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           <View
             ref={gridRightPaneRef}
             collapsable={false}
-            style={styles.horizontalScroll}
+            style={[
+              styles.horizontalScroll,
+              Platform.OS === 'web' && isTouchSelecting && ({ touchAction: 'none', userSelect: 'none' } as any),
+            ]}
             onTouchMove={handleGridTouchMove}
             onTouchEnd={handleGridTouchEnd}
             onTouchCancel={handleGridTouchEnd}
@@ -9695,6 +11489,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           <ScrollView
             ref={horizontalScrollRef}
             horizontal
+            keyboardShouldPersistTaps="always"
             scrollEnabled={!isTouchSelecting}
             showsHorizontalScrollIndicator={true}
             bounces={false}
@@ -9702,6 +11497,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             onScroll={(e) => {
               const x = e.nativeEvent.contentOffset.x;
               scrollXRef.current = x;
+              dragOverlayRef.current?.syncScroll(x, scrollYRef.current);
               const nextWin = computeVisibleOffsetWindow(
                 colOffsets,
                 x,
@@ -9731,11 +11527,12 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                       width={scaledColWidths[colIdx] ?? scaledCellWidth}
                       height={scaledCellHeight}
                       isActive={
+                        !isDragOverlayActive &&
                         selectionBounds !== null &&
                         colIdx >= selectionBounds.minCol &&
                         colIdx <= selectionBounds.maxCol
                       }
-                      isPrimaryCol={selectedParsed?.colIndex === colIdx}
+                      isPrimaryCol={!isDragOverlayActive && selectedParsed?.colIndex === colIdx}
                       isDropColTarget={dropColTarget === colIdx}
                       palette={palette}
                       onPressCol={handlePressColHeader}
@@ -9765,13 +11562,15 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 maxToRenderPerBatch={12}
                 updateCellsBatchingPeriod={16}
                 windowSize={5}
-                removeClippedSubviews={Platform.OS !== 'web'}
+                keyboardShouldPersistTaps="always"
+                removeClippedSubviews={false}
                 showsVerticalScrollIndicator={true}
                 bounces={false}
                 contentContainerStyle={styles.gridVerticalPadding}
                 onScroll={(e) => {
                   const y = e.nativeEvent.contentOffset.y;
                   scrollYRef.current = y;
+                  dragOverlayRef.current?.syncScroll(scrollXRef.current, y);
                   rowHeaderScrollRef.current?.scrollTo({
                     y,
                     animated: false,
@@ -9916,7 +11715,22 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               </View>
             </View>
           )}
-          {isTouchSelecting && (
+          <DragSelectionOverlay
+            ref={dragOverlayRef}
+            colOffsets={colOffsets}
+            rowOffsets={rowOffsets}
+            displayedRowNums={displayedRowNums}
+            displayedOffsets={displayedOffsets}
+            freezeCount={freezeCount}
+            frozenTotalHeight={frozenTotalHeight}
+            headerWidth={scaledHeaderWidth}
+            colHeaderHeight={scaledCellHeight}
+            gridWidth={gridSize.width}
+            gridHeight={gridSize.height}
+            palette={palette}
+            accentColor={resolvedAccent}
+          />
+          {isTouchSelecting && !isDragOverlayActive && (
             <View
               pointerEvents="none"
               style={[
@@ -9936,6 +11750,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           <View
             style={[
               isCompact ? styles.sheetBarCompactWrap : styles.sheetBar,
+              !isCompact && effectiveBottomInset > 0 && {
+                height: 46 + effectiveBottomInset,
+                paddingBottom: effectiveBottomInset,
+              },
               {
                 backgroundColor: palette.sheetBarBg,
                 borderTopColor: palette.border,
@@ -9953,7 +11771,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 >
                   <View style={styles.sheetCompactStatsRow}>
                     <Text style={[styles.adderLabel, { color: palette.mutedText }]}>
-                      {currentRows}×{currentCols}
+                      {readOnly ? `Read-only · ${currentRows}×${currentCols}` : `${currentRows}×${currentCols}`}
                     </Text>
                     {rangeStats && (
                       <View
@@ -9971,6 +11789,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                       </View>
                     )}
                   </View>
+                  {!readOnly && (
                   <View style={styles.rowColAdder}>
                     <TextInput
                       value={rowsToAddText}
@@ -10010,10 +11829,22 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                       <Text style={[styles.adderBtnText, { color: palette.cellText }]}>+ Col</Text>
                     </TouchableOpacity>
                   </View>
+                  )}
                 </View>
 
                 {/* Mobile Tier 2: Full-width Touch Sheet Tabs Dock */}
-                <View style={styles.sheetCompactTabRow}>
+                <View
+                  style={[
+                    styles.sheetCompactTabRow,
+                    {
+                      paddingBottom: Math.max(
+                        Platform.OS === 'web' ? 10 : 12,
+                        effectiveBottomInset + (Platform.OS === 'android' && effectiveBottomInset > 0 ? 6 : 0)
+                      ),
+                    },
+                  ]}
+                >
+                  {!readOnly && (
                   <TouchableOpacity
                     onPress={() => handleAddSheet()}
                     style={[
@@ -10027,6 +11858,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                   >
                     <PlusIcon color={palette.sheetTabActiveText} size={16} />
                   </TouchableOpacity>
+                  )}
 
                   <TouchableOpacity
                     onPress={() => {
@@ -10047,6 +11879,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
                   <ScrollView
                     horizontal
+                    keyboardShouldPersistTaps="handled"
                     showsHorizontalScrollIndicator={false}
                     contentContainerStyle={styles.sheetTabsScroll}
                   >
@@ -10057,7 +11890,16 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                       return (
                         <TouchableOpacity
                           key={sheet.id}
-                          onPress={() => handleSwitchSheet(sheet.id)}
+                          onPress={() => {
+                            if (isActive) {
+                              setMenuSheetId(sheet.id);
+                              setPopoverAnchor(null);
+                              setShowSheetColorPicker(false);
+                              setActivePopover(activePopover === 'sheetMenu' ? 'none' : 'sheetMenu');
+                              return;
+                            }
+                            handleSwitchSheet(sheet.id);
+                          }}
                           onLongPress={() => {
                             sheetLongPressAtRef.current = Date.now();
                             setMenuSheetId(sheet.id);
@@ -10183,6 +12025,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
                   <ScrollView
                     horizontal
+                    keyboardShouldPersistTaps="handled"
                     showsHorizontalScrollIndicator={false}
                     contentContainerStyle={styles.sheetTabsScroll}
                   >
@@ -10359,16 +12202,18 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           (() => {
             const closePopover = () => {
               // Ignore the compatibility click that follows a tab long-press
-              // release (it lands on this backdrop and would dismiss instantly).
+              // release on mobile web (it lands on this backdrop and would dismiss instantly).
               if (
-                Date.now() - sheetLongPressAtRef.current < 800 ||
-                (menuOpenedViaTouchRef.current && Date.now() - menuOpenedAtRef.current < 800)
+                Platform.OS === 'web' &&
+                (Date.now() - sheetLongPressAtRef.current < 800 ||
+                  (menuOpenedViaTouchRef.current && Date.now() - menuOpenedAtRef.current < 800))
               )
                 return;
               setShowSheetColorPicker(false);
               setImportOpenMenu('none');
               setStagedImportFile(null);
               setActivePopover('none');
+              restoreEditFocusIfPending();
               focusGridContainer();
             };
 
@@ -10446,7 +12291,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                     !isWebAnchored &&
                       isBottomDocked && {
                         justifyContent: 'flex-end',
-                        paddingBottom: isCompact ? 118 : 68,
+                        paddingBottom: (isCompact ? 104 : 68) + effectiveBottomInset,
                       },
                   ]}
                   onPress={closePopover}
@@ -10550,6 +12395,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                         >
                           <ScrollView
                             ref={menuScrollRef}
+                            keyboardShouldPersistTaps="handled"
                             style={{ maxHeight: Math.min(340, winH - 96) }}
                             onLayout={(e) => {
                               menuScrollViewportHRef.current = e.nativeEvent.layout.height;
@@ -10907,6 +12753,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                               </Text>
                               <ScrollView
                                 ref={menuScrollRef}
+                                keyboardShouldPersistTaps="handled"
                                 style={{ maxHeight: 240 }}
                                 onLayout={(e) => {
                                   menuScrollViewportHRef.current = e.nativeEvent.layout.height;
@@ -10984,26 +12831,43 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                       {(activePopover === 'textColor' || activePopover === 'fillColor') &&
                         (() => {
                           const propKey = activePopover === 'textColor' ? 'textColor' : 'bgColor';
+                          const curColor =
+                            propKey === 'textColor'
+                              ? activeFormat.textColor || stickyTextColor
+                              : activeFormat.bgColor;
+                          const selectColorSwatch = (hex: string) => {
+                            if (activePopover === 'textColor') {
+                              const defBg = darkMode ? '#18181b' : '#ffffff';
+                              updateStickyTextColor(
+                                hex.toLowerCase() === defBg.toLowerCase() ? null : hex
+                              );
+                            }
+                            applyFormatToSelection((f) => ({ ...f, [propKey]: hex }));
+                            setActivePopover('none');
+                            restoreEditFocusIfPending();
+                            focusGridContainer();
+                          };
                           const resetAction = () => {
+                            if (activePopover === 'textColor') {
+                              updateStickyTextColor(null);
+                            }
                             applyFormatToSelection((f) => ({ ...f, [propKey]: undefined }));
                             setActivePopover('none');
+                            restoreEditFocusIfPending();
                             focusGridContainer();
                           };
                           menuControllerRef.current = {
                             cols: 8,
                             actions: [
-                              ...PALETTE_COLORS.map((hex) => () => {
-                                applyFormatToSelection((f) => ({ ...f, [propKey]: hex }));
-                                setActivePopover('none');
-                                focusGridContainer();
-                              }),
+                              ...PALETTE_COLORS.map((hex) => () => selectColorSwatch(hex)),
                               resetAction,
                             ],
                             close: closePopover,
                           };
                           const resetIdx = PALETTE_COLORS.length;
+                          const colorBoxW = isCompact ? Math.min(284, winW - 44) : 256;
                           return (
-                            <View style={{ width: 256 }}>
+                            <View style={{ width: colorBoxW }}>
                               <View style={styles.popoverHeaderRow}>
                                 <Text style={[styles.popoverTitle, { color: palette.cellText }]}>
                                   {activePopover === 'textColor' ? 'Text Color' : 'Fill Color'}
@@ -11037,6 +12901,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                               </View>
                               <ScrollView
                                 ref={menuScrollRef}
+                                keyboardShouldPersistTaps="handled"
                                 style={{ maxHeight: 240 }}
                                 onLayout={(e) => {
                                   menuScrollViewportHRef.current = e.nativeEvent.layout.height;
@@ -11047,20 +12912,16 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                                 scrollEventThrottle={16}
                                 showsVerticalScrollIndicator={true}
                               >
-                                <View style={styles.paletteGrid}>
+                                <View style={[styles.paletteGrid, isCompact && { gap: 7 }]}>
                                   {PALETTE_COLORS.map((hex, idx) => {
                                     const isFocused = menuFocusIdx === idx;
+                                    const isActiveSwatch = Boolean(
+                                      curColor && curColor.toLowerCase() === hex.toLowerCase()
+                                    );
                                     return (
                                       <TouchableOpacity
                                         key={hex}
-                                        onPress={() => {
-                                          applyFormatToSelection((f) => ({
-                                            ...f,
-                                            [propKey]: hex,
-                                          }));
-                                          setActivePopover('none');
-                                          focusGridContainer();
-                                        }}
+                                        onPress={() => selectColorSwatch(hex)}
                                         onLayout={(e) => {
                                           menuItemPosRef.current[idx] = {
                                             y: e.nativeEvent.layout.y,
@@ -11072,10 +12933,14 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                                           : {})}
                                         style={[
                                           styles.colorSwatch,
+                                          isCompact && { width: 28, height: 28, borderRadius: 6 },
                                           {
                                             backgroundColor: hex,
-                                            borderColor: isFocused ? resolvedAccent : palette.border,
-                                            borderWidth: isFocused ? 2.5 : 0.5,
+                                            borderColor:
+                                              isFocused || isActiveSwatch
+                                                ? resolvedAccent
+                                                : palette.border,
+                                            borderWidth: isFocused || isActiveSwatch ? 2.5 : 0.5,
                                           },
                                         ]}
                                       />
@@ -11109,6 +12974,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                               </Text>
                               <ScrollView
                                 ref={menuScrollRef}
+                                keyboardShouldPersistTaps="handled"
                                 style={{ maxHeight: Math.min(280, winH - 110) }}
                                 onLayout={(e) => {
                                   menuScrollViewportHRef.current = e.nativeEvent.layout.height;
@@ -11195,6 +13061,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                           const clearAction = () => {
                             applyBorderToSelection('none');
                             setActivePopover('none');
+                            restoreEditFocusIfPending();
                             focusGridContainer();
                           };
                           menuControllerRef.current = {
@@ -11203,6 +13070,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                               ...BORDER_PRESETS.map((p) => () => {
                                 applyBorderToSelection(p.type);
                                 setActivePopover('none');
+                                restoreEditFocusIfPending();
                                 focusGridContainer();
                               }),
                               ...BORDER_SWATCHES.map((hex) => () => {
@@ -11254,6 +13122,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
                               <ScrollView
                                 ref={menuScrollRef}
+                                keyboardShouldPersistTaps="handled"
                                 style={{ maxHeight: 280 }}
                                 onLayout={(e) => {
                                   menuScrollViewportHRef.current = e.nativeEvent.layout.height;
@@ -11274,6 +13143,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                                         onPress={() => {
                                           applyBorderToSelection(preset.type);
                                           setActivePopover('none');
+                                          restoreEditFocusIfPending();
                                           focusGridContainer();
                                         }}
                                         onLayout={(e) => {
@@ -11421,6 +13291,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                               </Text>
                               <ScrollView
                                 ref={menuScrollRef}
+                                keyboardShouldPersistTaps="handled"
                                 style={{ maxHeight: Math.min(320, winH - 120) }}
                                 onLayout={(e) => {
                                   menuScrollViewportHRef.current = e.nativeEvent.layout.height;
@@ -11592,6 +13463,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                               </Text>
                               <ScrollView
                                 ref={menuScrollRef}
+                                keyboardShouldPersistTaps="handled"
                                 style={{ maxHeight: Math.min(340, winH - 110) }}
                                 onLayout={(e) => {
                                   menuScrollViewportHRef.current = e.nativeEvent.layout.height;
@@ -11943,6 +13815,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                                         <ScrollView
                                           ref={menuScrollRef}
                                           nestedScrollEnabled={true}
+                                          keyboardShouldPersistTaps="handled"
                                           style={{ maxHeight: 240 }}
                                           onLayout={(e) => {
                                             menuScrollViewportHRef.current =
@@ -12140,6 +14013,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                                           <ScrollView
                                             ref={menuScrollRef}
                                             nestedScrollEnabled={true}
+                                            keyboardShouldPersistTaps="handled"
                                             style={{ maxHeight: 240 }}
                                             onLayout={(e) => {
                                               menuScrollViewportHRef.current =
@@ -12315,7 +14189,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                                 </Text>
                               ) : null}
 
-                              {/* Footer Action Row matching Google Sheets */}
+                                {/* Footer Action Row matching Google Sheets */}
                               <View style={[styles.gsModalFooter, { zIndex: 1 }]}>
                                 {stagedImportFile ? (
                                   <TouchableOpacity
@@ -12327,6 +14201,18 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                                   >
                                     <Text style={styles.gsImportPrimaryText}>
                                       Import data
+                                    </Text>
+                                  </TouchableOpacity>
+                                ) : importError && Platform.OS !== 'web' && onPickImportFile ? (
+                                  <TouchableOpacity
+                                    onPress={handleMobilePickImportFile}
+                                    style={[
+                                      styles.gsImportPrimaryBtn,
+                                      { backgroundColor: darkMode ? '#16a34a' : '#137333' },
+                                    ]}
+                                  >
+                                    <Text style={styles.gsImportPrimaryText}>
+                                      Choose file
                                     </Text>
                                   </TouchableOpacity>
                                 ) : null}
@@ -12607,7 +14493,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             animationType="fade"
             visible={true}
             onRequestClose={() => {
-              if (menuOpenedViaTouchRef.current && Date.now() - menuOpenedAtRef.current < 800) return;
+              if (Platform.OS === 'web' && menuOpenedViaTouchRef.current && Date.now() - menuOpenedAtRef.current < 800) return;
               setContextMenu(null);
             }}
           >
@@ -12618,8 +14504,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
               ]}
               onPress={() => {
                 // Compatibility click right after a long-press release lands on
-                // this backdrop; don't let it dismiss the just-opened menu.
-                if (menuOpenedViaTouchRef.current && Date.now() - menuOpenedAtRef.current < 800) return;
+                // this backdrop; don't let it dismiss the just-opened menu on web.
+                if (Platform.OS === 'web' && menuOpenedViaTouchRef.current && Date.now() - menuOpenedAtRef.current < 800) return;
                 setContextMenu(null);
                 focusGridContainer();
               }}
@@ -13031,8 +14917,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                             key={`item-${idx}`}
                             onPress={() => {
                               // Ignore the compatibility click that follows a
-                              // long-press release (menu opened during the hold).
-                              if (menuOpenedViaTouchRef.current && Date.now() - menuOpenedAtRef.current < 800) return;
+                              // long-press release on mobile web (menu opened during the hold).
+                              if (Platform.OS === 'web' && menuOpenedViaTouchRef.current && Date.now() - menuOpenedAtRef.current < 800) return;
                               setContextMenu(null);
                               entry.onSelect();
                               focusGridContainer();
@@ -13468,8 +15354,15 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                     : 340;
             const anchorX = popoverAnchor?.x ?? 8;
             const anchorY = popoverAnchor?.y ?? 56;
-            const cardLeft = Math.max(8, Math.min(Math.max(8, winW2 - cardW - 8), anchorX));
-            const cardTop = Math.max(8, Math.min(Math.max(8, winH2 - estH - 12), anchorY));
+            const maxModalH =
+              Platform.OS !== 'web' && keyboardHeight > 0
+                ? Math.max(200, winH2 - keyboardHeight - 72)
+                : Math.min(500, winH2 - 24);
+            const cardLeft =
+              Platform.OS === 'web'
+                ? Math.max(8, Math.min(Math.max(8, winW2 - cardW - 8), anchorX))
+                : Math.max(8, Math.round((winW2 - cardW) / 2));
+            const cardTop = Math.max(8, Math.min(Math.max(8, winH2 - Math.min(estH, maxModalH) - (Platform.OS !== 'web' ? keyboardHeight : 0) - 12), anchorY));
 
             return (
               <>
@@ -13491,7 +15384,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                           top: cardTop,
                           width: cardW,
                           zIndex: 9999,
-                          maxHeight: Math.min(500, winH2 - 24),
+                          maxHeight: maxModalH,
                         } as any)
                       : {
                           position: 'absolute',
@@ -13499,7 +15392,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                           top: cardTop,
                           width: cardW,
                           zIndex: 9999,
-                          maxHeight: Math.min(500, winH2 - 24),
+                          maxHeight: maxModalH,
                         },
                     { backgroundColor: palette.popoverBg, borderColor: palette.border },
                   ]}
@@ -13541,11 +15434,14 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                     <Text style={{ color: '#ef4444', fontSize: 12, marginBottom: 8 }}>{toolError}</Text>
                   ) : null}
 
-                  <Text style={{ color: palette.mutedText, fontSize: 10.5, marginBottom: 8 }}>
-                    Up/Down navigate · Enter select · Esc close
-                  </Text>
+                  {Platform.OS === 'web' && (
+                    <Text style={{ color: palette.mutedText, fontSize: 10.5, marginBottom: 8 }}>
+                      Up/Down navigate · Enter select · Esc close
+                    </Text>
+                  )}
                   <ScrollView
                     ref={menuScrollRef}
+                    keyboardShouldPersistTaps="handled"
                     showsVerticalScrollIndicator
                     style={{ flexShrink: 1 }}
                     onLayout={(e) => {
@@ -14777,6 +16673,24 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
   },
+  formulaDoneBtn: {
+    marginLeft: 6,
+    width: 28,
+    height: 28,
+    borderRadius: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  formulaRestoreBtn: {
+    marginLeft: 6,
+    height: 28,
+    paddingHorizontal: 8,
+    borderRadius: 6,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
   gridArea: {
     flex: 1,
     flexDirection: 'row',
@@ -14788,6 +16702,7 @@ const styles = StyleSheet.create({
   cornerHeader: {
     borderRightWidth: 1,
     borderBottomWidth: 1,
+    borderStyle: 'solid',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -14798,6 +16713,7 @@ const styles = StyleSheet.create({
   rowHeaderCell: {
     borderRightWidth: 1,
     borderBottomWidth: 1,
+    borderStyle: 'solid',
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
@@ -14839,6 +16755,7 @@ const styles = StyleSheet.create({
   colHeaderCell: {
     borderRightWidth: 1,
     borderBottomWidth: 1,
+    borderStyle: 'solid',
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
@@ -14875,6 +16792,7 @@ const styles = StyleSheet.create({
   cell: {
     borderRightWidth: 1,
     borderBottomWidth: 1,
+    borderStyle: 'solid',
     justifyContent: 'center',
     paddingHorizontal: 7,
     position: 'relative',
@@ -14890,11 +16808,11 @@ const styles = StyleSheet.create({
   },
   fillHandle: {
     position: 'absolute',
-    right: -3,
-    bottom: -2,
-    width: 8,
-    height: 8,
-    borderRadius: 4,
+    right: -4,
+    bottom: -4,
+    width: 9,
+    height: 9,
+    borderRadius: 4.5,
     borderWidth: 1.5,
     zIndex: 30,
   },
@@ -15124,7 +17042,8 @@ const styles = StyleSheet.create({
     position: 'absolute',
     inset: 0,
     borderWidth: 1,
-    borderStyle: 'dashed',
+    borderStyle: 'solid',
+    opacity: 0.45,
   },
   borderDiagGuideH: {
     position: 'absolute',

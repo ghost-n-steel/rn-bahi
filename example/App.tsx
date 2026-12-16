@@ -32,7 +32,9 @@ export default function App() {
 
   const handlePickImportFile = useCallback(async (): Promise<ImportFilePayload | null> => {
     const picked = await DocumentPicker.getDocumentAsync({
-      copyToCacheDirectory: true,
+      // On Android in Expo Go, copyToCacheDirectory writes to the host app's unscoped cache dir
+      // which fails expo-file-system's scoped READ check; reading the SAF content:// URI directly works.
+      copyToCacheDirectory: Platform.OS === 'ios',
       multiple: false,
       type: [
         'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -75,8 +77,14 @@ export default function App() {
       };
     }
 
-    const nativeFile = new ExpoFile(asset.uri);
-    const bytes = await nativeFile.bytes();
+    let bytes: Uint8Array;
+    try {
+      const nativeFile = new ExpoFile(asset.uri);
+      bytes = await nativeFile.bytes();
+    } catch {
+      const response = await fetch(asset.uri);
+      bytes = new Uint8Array(await response.arrayBuffer());
+    }
     return {
       name,
       data: bytes,
