@@ -1705,7 +1705,7 @@ function generateSeriesValues(sourceVals: string[], targetCount: number, isRever
   if (n === 0 || targetCount <= 0) return [];
 
   // Check pure numbers
-  const nums = sourceVals.map((s) => (s.trim() && /^[+-]?(?:d+.?d*|.d+)$/.test(s.trim()) ? Number(s.trim()) : NaN));
+  const nums = sourceVals.map((s) => (s.trim() && /^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(s.trim()) ? Number(s.trim()) : NaN));
   if (nums.every((v) => !isNaN(v))) {
     const step = n >= 2 ? (nums[n - 1] - nums[0]) / (n - 1) : 0;
     const out: string[] = [];
@@ -1718,7 +1718,7 @@ function generateSeriesValues(sourceVals: string[], targetCount: number, isRever
   }
 
   // Check ISO dates YYYY-MM-DD
-  const dates = sourceVals.map((s) => (/^d{4}-d{2}-d{2}$/.test(s.trim()) ? Date.parse(`${s.trim()}T00:00:00Z`) : NaN));
+  const dates = sourceVals.map((s) => (/^\d{4}-\d{2}-\d{2}$/.test(s.trim()) ? Date.parse(`${s.trim()}T00:00:00Z`) : NaN));
   if (dates.every((d) => !isNaN(d))) {
     const dayMs = 86400000;
     const stepDays = n >= 2 ? Math.round((dates[n - 1] - dates[0]) / ((n - 1) * dayMs)) : 1;
@@ -1746,7 +1746,7 @@ function generateSeriesValues(sourceVals: string[], targetCount: number, isRever
   }
 
   // Check trailing number suffix ("Item 1", "Q1", "Row-01")
-  const parsedSuffix = sourceVals.map((s) => s.match(/^(.*?)(d+)$/));
+  const parsedSuffix = sourceVals.map((s) => s.match(/^(.*?)(\d+)$/));
   if (parsedSuffix.every((m) => m !== null && (m[1] || '').trim() === (parsedSuffix[0]![1] || '').trim())) {
     const prefix = parsedSuffix[0]![1];
     const width = parsedSuffix[0]![2].length;

@@ -126,7 +126,7 @@ function shiftDecimalLeftBy2(rawNum: string): string {
   const s = rawNum.replace(/,/g, '').trim();
   const sign = s.startsWith('-') ? '-' : '';
   const unsigned = s.replace(/^[+-]/, '');
-  if (!/^(?:d+(?:.d*)?|.d+)$/.test(unsigned)) {
+  if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(unsigned)) {
     const n = Number(s);
     if (!Number.isFinite(n)) return '0';
     return String(parseFloat((n / 100).toPrecision(12)));

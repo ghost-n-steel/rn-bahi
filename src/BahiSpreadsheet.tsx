@@ -960,6 +960,8 @@ const ColHeaderCell = memo(
             },
             onMouseDown: (e: any) => {
               if (e?.button !== 0) return;
+              // Touch compat mousedown: let Pressable handle taps/long-press.
+              if (e?.sourceCapabilities?.firesTouchEvents || e?.nativeEvent?.sourceCapabilities?.firesTouchEvents) return;
               if (e?.currentTarget?.getBoundingClientRect) {
                 const rect = e.currentTarget.getBoundingClientRect();
                 const x = e.clientX - rect.left;
@@ -1162,6 +1164,7 @@ const RowHeaderCell = memo(
             },
             onMouseDown: (e: any) => {
               if (e?.button !== 0) return;
+              if (e?.sourceCapabilities?.firesTouchEvents || e?.nativeEvent?.sourceCapabilities?.firesTouchEvents) return;
               if (e?.currentTarget?.getBoundingClientRect) {
                 const rect = e.currentTarget.getBoundingClientRect();
                 const x = e.clientX - rect.left;
@@ -1299,7 +1302,7 @@ interface GridCellProps {
   onCellMouseDown: (cellId: string, shiftKey: boolean, startMove: boolean, clickCount?: number) => void;
   onCellMouseEnter: (cellId: string) => void;
   onStartFillHandle: (cellId: string) => void;
-  onCellTouchHoldStart: (cellId: string) => void;
+  onCellTouchHoldStart: (cellId: string, point?: { pageX?: number; pageY?: number; clientX?: number; clientY?: number }) => void;
   onOpenCellContextMenu: (cellId: string, clientX: number, clientY: number) => void;
   onChangeInline: (text: string) => void;
   onInlineKeyAction: (key: string, shiftKey: boolean) => void;
@@ -1361,6 +1364,10 @@ const GridCell = memo(
     const textAlign: TextAlign = cellFormat?.align || (isNumeric ? 'right' : 'left');
     const baseFontSize = cellFormat?.fontSize ?? 12;
     const scaledFontSize = Math.max(9, Math.round(baseFontSize * 1.3 * zoomScale));
+    // Inline editor input: >=16px on compact screens avoids iOS focus zoom.
+    const { width: gridWinWidth } = useWindowDimensions();
+    const editorFontSize =
+      Platform.OS !== 'web' || gridWinWidth < 680 ? Math.max(16, scaledFontSize) : scaledFontSize;
 
     const showRangeTint = isInRange && isMultiRange;
     const bgColor = cellFormat?.bgColor
@@ -1434,6 +1441,12 @@ const GridCell = memo(
             },
             onMouseDown: (e: any) => {
               if (isEditing) return;
+              // Touch-generated compatibility mouse events (firesTouchEvents):
+              // let the Pressable touch path own taps (select, tap-again-to-edit,
+              // long-press) instead of the mouse path suppressing it.
+              const compatFromTouch =
+                e?.sourceCapabilities?.firesTouchEvents || e?.nativeEvent?.sourceCapabilities?.firesTouchEvents;
+              if (compatFromTouch) return;
               if (e?.button === 0) {
                 e?.preventDefault?.();
                 const startMove =
@@ -1481,9 +1494,9 @@ const GridCell = memo(
             }
           }
         }}
-        onLongPress={() => {
+        onLongPress={(e: any) => {
           if (!isEditing && !touchMovedTooFarRef.current) {
-            onCellTouchHoldStart(cellId);
+            onCellTouchHoldStart(cellId, e?.nativeEvent);
           }
         }}
         style={[
@@ -1659,7 +1672,7 @@ const GridCell = memo(
               styles.inlineInput,
               {
                 color: palette.cellText,
-                fontSize: scaledFontSize,
+                fontSize: editorFontSize,
                 fontWeight: cellFormat?.bold ? '700' : '400',
                 fontStyle: cellFormat?.italic ? 'italic' : 'normal',
                 fontFamily: cellFormat?.fontFamily,
@@ -1810,7 +1823,7 @@ interface GridRowProps {
   onCellMouseDown: (cellId: string, shiftKey: boolean, startMove: boolean, clickCount?: number) => void;
   onCellMouseEnter: (cellId: string) => void;
   onStartFillHandle: (cellId: string) => void;
-  onCellTouchHoldStart: (cellId: string) => void;
+  onCellTouchHoldStart: (cellId: string, point?: { pageX?: number; pageY?: number; clientX?: number; clientY?: number }) => void;
   onOpenCellContextMenu: (cellId: string, clientX: number, clientY: number) => void;
   onChangeInline: (text: string) => void;
   onInlineKeyAction: (key: string, shiftKey: boolean) => void;
@@ -2367,7 +2380,11 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     const rowDragAnchorRef = useRef<number | null>(null);
     const colDragAnchorRef = useRef<number | null>(null);
     const touchSelectingRef = useRef<boolean>(false);
+    const sheetLongPressAtRef = useRef<number>(0);
+    const menuOpenedAtRef = useRef<number>(0);
+    const lastMenuCellIdRef = useRef<string | null>(null);
     const touchAnchorRef = useRef<string | null>(null);
+    const touchHoldPointRef = useRef<{ x: number; y: number } | null>(null);
     const touchDragMovedRef = useRef<boolean>(false);
     const gridRightPaneRef = useRef<any>(null);
     const gridPaneOriginRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -2814,9 +2831,11 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     }>({ sigs: [], map: {} });
     const sheetsByName = useMemo(() => {
       const prev = prevSheetsByNameRef.current;
+      const prevSigs = prev?.sigs;
       const same =
-        prev.sigs.length === sheets.length &&
-        sheets.every((s, idx) => prev.sigs[idx].name === s.name && prev.sigs[idx].data === s.data);
+        !!prevSigs &&
+        prevSigs.length === sheets.length &&
+        sheets.every((s, idx) => prevSigs[idx].name === s.name && prevSigs[idx].data === s.data);
       if (same) return prev.map;
       const map: Record<string, CellGrid> = {};
       const sigs: Array<{ name: string; data: CellGrid }> = [];
@@ -3148,8 +3167,12 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     );
 
     const setCellValueDirect = useCallback(
-      (cellId: string, val: string, withUndo = true) => {
+      (cellId: string, val: string, withUndo = true, bypassLock = false) => {
         if (readOnlyRef.current) return;
+        if (!bypassLock) {
+          const sheet = sheetsRef.current.find((s) => s.id === activeSheetIdRef.current);
+          if (sheet && isCellLockedOnSheet(sheet, cellId)) return;
+        }
         updateActiveSheet((s) => {
           const existing = s.data[cellId] || '';
           if (existing === val) return s;
@@ -3707,6 +3730,11 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       (isCut: boolean) => {
         if (isCut && readOnly) return;
         commitPendingEdits();
+        if (isCut) {
+          const sheet = sheetsRef.current.find((x) => x.id === activeSheetIdRef.current);
+          const ids = getSelectedCellIds(selectedCell, selectionEnd);
+          if (sheet && ids.length > 0 && ids.every((id) => isCellLockedOnSheet(sheet, id))) return;
+        }
         const bounds: RangeBounds = selectionBounds || {
           minCol: selectedParsed?.colIndex ?? 0,
           maxCol: selectedParsed?.colIndex ?? 0,
@@ -3730,7 +3758,9 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           const ids = getSelectedCellIds(selectedCell, selectionEnd);
           updateActiveSheet((s) => {
             const nextData = { ...s.data };
-            for (const id of ids) delete nextData[id];
+            for (const id of ids) {
+              if (!isCellLockedOnSheet(s, id)) delete nextData[id];
+            }
             return { ...s, data: nextData };
           }, true);
         }
@@ -3764,6 +3794,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           for (let rOff = 0; rOff < pRows; rOff++) {
             for (let cOff = 0; cOff < rawGrid[rOff].length; cOff++) {
               const targetId = `${colIndexToLetter(anchor.colIndex + cOff)}${anchor.row + rOff}`;
+              if (isCellLockedOnSheet(s, targetId)) continue;
               let val = rawGrid[rOff][cOff] ?? '';
               if (!valuesOnly && sourceOrigin && val.startsWith('=') && (dCol !== 0 || dRow !== 0)) {
                 val = shiftFormulaByOffset(val, dCol, dRow, true);
@@ -4327,7 +4358,9 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       const ids = getSelectedCellIds(selectedCell, selectionEnd);
       updateActiveSheet((s) => {
         const nextData = { ...s.data };
-        for (const id of ids) delete nextData[id];
+        for (const id of ids) {
+          if (!isCellLockedOnSheet(s, id)) delete nextData[id];
+        }
         return { ...s, data: nextData };
       }, true);
     }, [readOnly, commitPendingEdits, selectedCell, selectionEnd, updateActiveSheet]);
@@ -4512,6 +4545,9 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
     const handleCellMouseDown = useCallback(
       (cellId: string, shiftKey: boolean, startMove: boolean, clickCount = 1) => {
+        // Compatibility mousedown right after a long-press release on this cell
+        // must not dismiss the just-opened context menu.
+        if (Date.now() - menuOpenedAtRef.current < 800 && lastMenuCellIdRef.current === cellId) return;
         const st = stateRef.current;
         setContextMenu(null);
         if (st.activePopover !== 'none') setActivePopover('none');
@@ -4685,7 +4721,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       }));
     }, [computeAutofillTargetBounds, tryUpdateFormulaPointRef]);
 
-    const handleCellTouchHoldStart = useCallback((cellId: string) => {
+    const handleCellTouchHoldStart = useCallback((cellId: string, point?: { pageX?: number; pageY?: number; clientX?: number; clientY?: number }) => {
+      const hx = point?.clientX ?? point?.pageX;
+      const hy = point?.clientY ?? point?.pageY;
+      touchHoldPointRef.current = typeof hx === 'number' && typeof hy === 'number' ? { x: hx, y: hy } : null;
       if (isDraggingRef.current) return;
       const st = stateRef.current;
       if (st.editingCell) return;
@@ -4698,6 +4737,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
       touchSelectingRef.current = true;
       touchAnchorRef.current = cellId;
+      // Consume the release press now: on web the cell's onPress can fire BEFORE
+      // the container's onTouchEnd that opens the context menu, which would
+      // otherwise clear the just-opened menu (and start an edit).
+      suppressNextPressRef.current = true;
       touchDragMovedRef.current = false;
       lastDragHoverRef.current = cellId;
       setIsTouchSelecting(true);
@@ -4901,9 +4944,11 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       if (!touchSelectingRef.current) return;
       const moved = touchDragMovedRef.current;
       const anchor = touchAnchorRef.current;
+      const holdPoint = touchHoldPointRef.current as { x: number; y: number } | null;
 
       touchSelectingRef.current = false;
       touchAnchorRef.current = null;
+      touchHoldPointRef.current = null;
       touchDragMovedRef.current = false;
       lastDragHoverRef.current = null;
       setIsTouchSelecting(false);
@@ -4911,20 +4956,26 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       suppressNextPressRef.current = true;
       setTimeout(() => {
         suppressNextPressRef.current = false;
-      }, 100);
+      }, 350);
 
-      if (!moved && anchor && Platform.OS !== 'web') {
+      if (!moved && anchor) {
         const st = stateRef.current;
         st.commitPendingEdits();
         const parsed = parseCellId(anchor);
         if (parsed) {
+          // Web (mobile browsers): anchor the menu at the long-press point.
+          // Native keeps the centered placement (0,0 clamped by the renderer).
+          const hold = holdPoint;
+          const isWebHold = Platform.OS === 'web';
           setContextMenu({
             kind: 'cell',
-            x: 0,
-            y: 0,
+            x: isWebHold && hold ? hold.x : 0,
+            y: isWebHold && hold ? hold.y : 0,
             targetRow: parsed.row,
             targetCol: parsed.colIndex,
           });
+          menuOpenedAtRef.current = Date.now();
+          lastMenuCellIdRef.current = anchor;
         }
       }
     }, []);
@@ -4955,12 +5006,17 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           targetRow: parsed.row,
           targetCol: parsed.colIndex,
         });
+        menuOpenedAtRef.current = Date.now();
+        lastMenuCellIdRef.current = cellId;
       },
       []
     );
 
     const handleOpenColMenu = useCallback(
       (col: string, colIndex: number, clientX: number, clientY: number) => {
+        // RN Web fires onPress after onLongPress on release; consume it so the
+        // header press doesn't immediately dismiss this menu.
+        suppressNextPressRef.current = true;
         const st = stateRef.current;
         st.commitPendingEdits();
         const b = st.selectionBounds;
@@ -4986,11 +5042,13 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           targetRow: 1,
           targetCol: colIndex,
         });
+        menuOpenedAtRef.current = Date.now();
       },
       []
     );
 
     const handleOpenRowMenu = useCallback((rowNum: number, clientX: number, clientY: number) => {
+      suppressNextPressRef.current = true;
       const st = stateRef.current;
       st.commitPendingEdits();
       const b = st.selectionBounds;
@@ -5018,11 +5076,17 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         targetRow: rowNum,
         targetCol: 0,
       });
+      menuOpenedAtRef.current = Date.now();
     }, []);
 
     const handlePressCell = useCallback((cellId: string, shiftKey: boolean) => {
       if (suppressNextPressRef.current || dragMovedRef.current) {
         suppressNextPressRef.current = false;
+        return;
+      }
+      // Compatibility press right after a long-press release on this cell must
+      // not dismiss the just-opened context menu (or start an edit).
+      if (Date.now() - menuOpenedAtRef.current < 800 && lastMenuCellIdRef.current === cellId) {
         return;
       }
       setContextMenu(null);
@@ -6184,7 +6248,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           : d[cellId] || '';
       },
       setCellValue: (cellId: string, val: string) => {
-        setCellValueDirect(cellId, val, true);
+        setCellValueDirect(cellId, val, true, true);
       },
       setSheetCellValue: (sheetId: string, cellId: string, val: string) => {
         if (readOnlyRef.current) return;
@@ -6534,6 +6598,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         } else {
           inlineTextRef.current = prefix;
           setInlineText(prefix);
+          editingCellRef.current = selectedCell;
           setEditingCell(selectedCell);
         }
       },
@@ -6863,24 +6928,28 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     const handleReplace = useCallback(
       (all: boolean) => {
         if (readOnly) return;
-        const q = findText;
+        const q = findText.trim();
         if (!q) return;
+        // Find is case-insensitive (see findMatches), so replace must be too.
+        const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const re = new RegExp(escaped, 'gi');
         if (all) {
           const hits = findMatches(q);
           if (hits.length === 0) return;
           updateActiveSheet((s) => {
             const nextData = { ...s.data };
             for (const id of hits) {
+              if (isCellLockedOnSheet(s, id)) continue;
               const v = nextData[id];
-              if (typeof v === 'string' && v.includes(q)) nextData[id] = v.split(q).join(replaceText);
+              if (typeof v === 'string') nextData[id] = v.replace(re, () => replaceText);
             }
             return { ...s, data: nextData };
           }, true);
           return;
         }
         const curVal = data[selectedCell] || '';
-        if (curVal.includes(q)) {
-          setCellValueDirect(selectedCell, curVal.split(q).join(replaceText), true);
+        if (new RegExp(escaped, 'i').test(curVal)) {
+          setCellValueDirect(selectedCell, curVal.replace(re, () => replaceText), true);
         } else {
           handleFindNext();
         }
@@ -6958,6 +7027,9 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
 
     const handleSwitchSheet = useCallback(
       (sheetId: string) => {
+        // A tab long-press opens the sheet menu; the release press that follows
+        // (RN Web fires onPress after onLongPress) must not switch/close it.
+        if (Date.now() - sheetLongPressAtRef.current < 800) return;
         if (sheetId === activeSheetIdRef.current) return;
         const activeFormula = editingCellRef.current
           ? inlineTextRef.current
@@ -7264,7 +7336,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           }
           return;
         }
-        if (ctrl && (key.toLowerCase() === 'f' || key.toLowerCase() === 'h')) {
+        if (ctrl && !shift && (key.toLowerCase() === 'f' || key.toLowerCase() === 'h')) {
           e.preventDefault();
           e.stopPropagation?.();
           openTool('find', undefined);
@@ -7451,7 +7523,9 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           const ids = getSelectedCellIds(selectedCell, selectionEnd);
           updateActiveSheet((s) => {
             const nextData = { ...s.data };
-            for (const id of ids) delete nextData[id];
+            for (const id of ids) {
+              if (!isCellLockedOnSheet(s, id)) delete nextData[id];
+            }
             return { ...s, data: nextData };
           }, true);
           return;
@@ -7496,6 +7570,26 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
     );
 
     handleWebKeyDownRef.current = handleWebKeyDown;
+
+    // Mobile web: stop the browser from hijacking touch drags on the grid as
+    // overscroll/pull-to-refresh/history navigation (a long drag-select on a
+    // phone browser would otherwise navigate away from the page on release).
+    useEffect(() => {
+      if (Platform.OS !== 'web') return;
+      const doc = (globalThis as any).document;
+      if (!doc?.head) return;
+      const styleEl = doc.createElement('style');
+      styleEl.id = 'rn-bahi-overscroll-fix';
+      styleEl.textContent = 'html,body{overscroll-behavior:none!important}';
+      doc.head.appendChild(styleEl);
+      return () => {
+        try {
+          styleEl.remove();
+        } catch {
+          // ignore
+        }
+      };
+    }, []);
 
     useEffect(() => {
       if (Platform.OS !== 'web') return;
@@ -8153,8 +8247,13 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
       if (Platform.OS !== 'web') return;
       const comp: any = toolbarScrollRef.current;
       const node = comp?.getNativeScrollRef?.() || comp;
-      const el: any =
+      let el: any =
         node && node.nodeType === 1 ? node : node?.current && node.current.nodeType === 1 ? node.current : null;
+      // getNativeScrollRef may return the content container (not scrollable);
+      // walk up to the actual scroller so wheel/drag actually move it.
+      while (el && !(el.scrollWidth > el.clientWidth + 1) && el.parentElement) {
+        el = el.parentElement;
+      }
       if (!el?.addEventListener) return;
       toolbarNativeAttachedRef.current = true;
 
@@ -8197,12 +8296,47 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           e.stopPropagation();
         }
       };
+      // Touch drag-to-scroll for the toolbar (compat mouse events do not fire
+      // mousemove during a touch drag, so mouse handlers alone never scroll
+      // the toolbar on phones — basics/tools stay unreachable by swipe).
+      let touchDragging = false;
+      let touchStartX = 0;
+      let touchStartScroll = 0;
+      const onTouchStartNative = (e: TouchEvent) => {
+        const t = e.touches?.[0];
+        if (!t) return;
+        touchDragging = true;
+        dragMoved = false;
+        touchStartX = t.clientX;
+        touchStartScroll = el.scrollLeft;
+      };
+      const onTouchMoveNative = (e: TouchEvent) => {
+        if (!touchDragging) return;
+        const t = e.touches?.[0];
+        if (!t) return;
+        const dx = t.clientX - touchStartX;
+        if (Math.abs(dx) > 6) dragMoved = true;
+        if (dragMoved) {
+          e.preventDefault();
+          handleShowTooltip(null);
+          el.scrollLeft = Math.max(0, touchStartScroll - dx);
+          toolbarScrollXRef.current = el.scrollLeft;
+        }
+      };
+      const onTouchEndNative = () => {
+        if (touchDragging && dragMoved) suppressToolbarClickRef.current = true;
+        touchDragging = false;
+      };
 
       el.addEventListener('wheel', onWheelNative, { passive: false });
       el.addEventListener('mousedown', onMouseDownNative);
       globalThis.addEventListener?.('mousemove', onMouseMoveNative);
       globalThis.addEventListener?.('mouseup', onMouseUpNative);
       el.addEventListener('click', onClickCaptureNative, { capture: true });
+      el.addEventListener('touchstart', onTouchStartNative, { passive: true });
+      el.addEventListener('touchmove', onTouchMoveNative, { passive: false });
+      el.addEventListener('touchend', onTouchEndNative);
+      el.addEventListener('touchcancel', onTouchEndNative);
       return () => {
         toolbarNativeAttachedRef.current = false;
         el.removeEventListener('wheel', onWheelNative);
@@ -8210,6 +8344,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
         globalThis.removeEventListener?.('mousemove', onMouseMoveNative);
         globalThis.removeEventListener?.('mouseup', onMouseUpNative);
         el.removeEventListener('click', onClickCaptureNative, { capture: true });
+        el.removeEventListener('touchstart', onTouchStartNative);
+        el.removeEventListener('touchmove', onTouchMoveNative);
+        el.removeEventListener('touchend', onTouchEndNative);
+        el.removeEventListener('touchcancel', onTouchEndNative);
       };
     }, [handleShowTooltip]);
 
@@ -9242,6 +9380,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 style={[
                   styles.nameBoxInput,
                   { color: palette.cellText },
+                  // 16px on compact stops iOS Safari focus-zoom (inputs <16px zoom)
+                  isCompact && { fontSize: 16 },
                   Platform.OS === 'web' && ({ outlineStyle: 'none' } as any),
                 ]}
               />
@@ -9338,6 +9478,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 style={[
                   styles.formulaInput,
                   { color: palette.cellText },
+                  isCompact && { fontSize: 16 },
                   Platform.OS === 'web' && ({ outlineStyle: 'none' } as any),
                 ]}
               />
@@ -9898,6 +10039,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                           key={sheet.id}
                           onPress={() => handleSwitchSheet(sheet.id)}
                           onLongPress={() => {
+                            sheetLongPressAtRef.current = Date.now();
                             setMenuSheetId(sheet.id);
                             setPopoverAnchor(null);
                             setShowSheetColorPicker(false);
@@ -9917,6 +10059,24 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                               borderBottomWidth: 3,
                             },
                           ]}
+                          {...(Platform.OS === 'web'
+                            ? ({
+                                onMouseDown: (e: any) => {
+                                  if (e?.button === 2) {
+                                    e?.preventDefault?.();
+                                    const rect = e?.currentTarget?.getBoundingClientRect?.();
+                                    setPopoverAnchor(
+                                      rect
+                                        ? { x: rect.left, y: rect.top - 4, placement: 'above' }
+                                        : { x: e?.clientX ?? 120, y: e?.clientY ?? 640, placement: 'above' },
+                                    );
+                                    setMenuSheetId(sheet.id);
+                                    setShowSheetColorPicker(false);
+                                    setActivePopover('sheetMenu');
+                                  }
+                                },
+                              } as any)
+                            : {})}
                         >
                           <TableIcon color={tabDotColor} size={13} />
                           {collaboratorsBySheet[sheet.id] &&
@@ -10010,21 +10170,32 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                       const isActive = sheet.id === activeSheet.id;
                       const tabDotColor =
                         sheet.tabColor || (isActive ? palette.emeraldAccent : palette.mutedText);
+                      const openSheetMenuFromEvent = (e: any) => {
+                        const rect = e?.currentTarget?.getBoundingClientRect?.();
+                        setPopoverAnchor(
+                          rect
+                            ? { x: rect.left, y: rect.top - 4, placement: 'above' }
+                            : { x: e?.clientX ?? 120, y: e?.clientY ?? 640, placement: 'above' }
+                        );
+                        setMenuSheetId(sheet.id);
+                        setShowSheetColorPicker(false);
+                        setActivePopover('sheetMenu');
+                      };
+                      // NOTE: TouchableOpacity drops onContextMenu on web (its press
+                      // responder overrides it), so right-click is handled via onMouseDown.
                       const webTabProps: any =
                         Platform.OS === 'web'
                           ? {
                               onContextMenu: (e: any) => {
                                 e?.preventDefault?.();
                                 e?.stopPropagation?.();
-                                const rect = e?.currentTarget?.getBoundingClientRect?.();
-                                setPopoverAnchor(
-                                  rect
-                                    ? { x: rect.left, y: rect.top - 4, placement: 'above' }
-                                    : { x: e?.clientX ?? 120, y: e?.clientY ?? 640, placement: 'above' }
-                                );
-                                setMenuSheetId(sheet.id);
-                                setShowSheetColorPicker(false);
-                                setActivePopover('sheetMenu');
+                                openSheetMenuFromEvent(e);
+                              },
+                              onMouseDown: (e: any) => {
+                                if (e?.button === 2) {
+                                  e?.preventDefault?.();
+                                  openSheetMenuFromEvent(e);
+                                }
                               },
                             }
                           : {};
@@ -10033,6 +10204,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                           key={sheet.id}
                           onPress={() => handleSwitchSheet(sheet.id)}
                           onLongPress={() => {
+                            sheetLongPressAtRef.current = Date.now();
                             setMenuSheetId(sheet.id);
                             setPopoverAnchor(null);
                             setShowSheetColorPicker(false);
@@ -10166,6 +10338,9 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
           !activePopover.startsWith('tool') &&
           (() => {
             const closePopover = () => {
+              // Ignore the compatibility click that follows a tab long-press
+              // release (it lands on this backdrop and would dismiss instantly).
+              if (Date.now() - Math.max(sheetLongPressAtRef.current, menuOpenedAtRef.current) < 800) return;
               setShowSheetColorPicker(false);
               setImportOpenMenu('none');
               setStagedImportFile(null);
@@ -10200,7 +10375,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                   : activePopover === 'exportMenu'
                     ? 258
                     : isGroupMenu
-                      ? 264
+                      ? 282
                       : activePopover === 'sheetList'
                         ? 236
                         : activePopover === 'sheetMenu'
@@ -11255,6 +11430,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                                           : {})}
                                         style={[
                                           styles.contextMenuItem,
+                                          isCompact && { minHeight: 44 },
                                           isFocused && {
                                             backgroundColor: palette.toolbarActiveBg,
                                           },
@@ -12054,7 +12230,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                                     placeholderTextColor={palette.mutedText}
                                     maxLength={4}
                                     style={[
-                                      styles.renameInput,
+                                      styles.renameInput, isCompact && { fontSize: 16 },
                                       {
                                         marginBottom: 0,
                                         width: 140,
@@ -12281,7 +12457,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                                 }
                                 onSubmitEditing={applyResize}
                                 style={[
-                                  styles.renameInput,
+                                  styles.renameInput, isCompact && { fontSize: 16 },
                                   {
                                     backgroundColor: palette.inputBg,
                                     borderColor: resolvedAccent,
@@ -12406,7 +12582,10 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
             transparent
             animationType="fade"
             visible={true}
-            onRequestClose={() => setContextMenu(null)}
+            onRequestClose={() => {
+              if (Date.now() - menuOpenedAtRef.current < 800) return;
+              setContextMenu(null);
+            }}
           >
             <Pressable
               style={[
@@ -12414,6 +12593,9 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 Platform.OS !== 'web' && styles.modalBackdrop,
               ]}
               onPress={() => {
+                // Compatibility click right after a long-press release lands on
+                // this backdrop; don't let it dismiss the just-opened menu.
+                if (Date.now() - menuOpenedAtRef.current < 800) return;
                 setContextMenu(null);
                 focusGridContainer();
               }}
@@ -12759,7 +12941,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 const estHeight = Math.min(
                   winH - 16,
                   menuItems.reduce(
-                    (sum, entry) => sum + (entry.type === 'divider' ? 9 : 34),
+                    (sum, entry) => sum + (entry.type === 'divider' ? 9 : isCompact ? 44 : 34),
                     12
                   )
                 );
@@ -12841,6 +13023,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                               : {})}
                             style={[
                               styles.contextMenuItem,
+                              isCompact && { minHeight: 44 },
                               isFocused && { backgroundColor: palette.toolbarActiveBg },
                             ]}
                             activeOpacity={0.65}
@@ -13089,8 +13272,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                 setToolError('Enter a valid name (letters, numbers, underscore; not like A1).');
                 return;
               }
-              if (!rf) {
-                setToolError('Enter a cell or range reference.');
+              if (!rf || !parseRangeLabel(rf)) {
+                setToolError('Enter a valid cell or range reference (e.g. Sheet1!$A$1:$A$10).');
                 return;
               }
               setToolError('');
@@ -13355,7 +13538,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                           placeholderTextColor={palette.mutedText}
                           autoCapitalize="none"
                           autoCorrect={false}
-                          style={[styles.renameInput, { color: palette.cellText, borderColor: palette.helpBorder, backgroundColor: palette.inputBg, marginBottom: 8 }]}
+                          style={[styles.renameInput, isCompact && { fontSize: 16 }, { color: palette.cellText, borderColor: palette.helpBorder, backgroundColor: palette.inputBg, marginBottom: 8 }]}
                         />
                         <TextInput
                           value={replaceText}
@@ -13364,7 +13547,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                           placeholderTextColor={palette.mutedText}
                           autoCapitalize="none"
                           autoCorrect={false}
-                          style={[styles.renameInput, { color: palette.cellText, borderColor: palette.helpBorder, backgroundColor: palette.inputBg, marginBottom: 8 }]}
+                          style={[styles.renameInput, isCompact && { fontSize: 16 }, { color: palette.cellText, borderColor: palette.helpBorder, backgroundColor: palette.inputBg, marginBottom: 8 }]}
                         />
                         <Text style={{ color: palette.mutedText, fontSize: 12, marginBottom: 10 }}>
                           {findText.trim() ? `${findMatches(findText).length} match(es) in this sheet` : 'Type to search this sheet'}
@@ -13421,7 +13604,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                             );
                             closeTool();
                           }}
-                          style={[styles.renameInput, { color: palette.cellText, borderColor: palette.helpBorder, backgroundColor: palette.inputBg, marginBottom: 8 }]}
+                          style={[styles.renameInput, isCompact && { fontSize: 16 }, { color: palette.cellText, borderColor: palette.helpBorder, backgroundColor: palette.inputBg, marginBottom: 8 }]}
                         />
                         <View style={styles.renameActions}>
                           {activeSheet.filterState?.text ? (
@@ -13552,7 +13735,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                               keyboardType={condOperator === 'contains' ? undefined : 'numeric'}
                               autoCapitalize="none"
                               autoCorrect={false}
-                              style={[styles.renameInput, { flex: 1, color: palette.cellText, borderColor: palette.helpBorder, backgroundColor: palette.inputBg, marginBottom: 8 }]}
+                              style={[styles.renameInput, isCompact && { fontSize: 16 }, { flex: 1, color: palette.cellText, borderColor: palette.helpBorder, backgroundColor: palette.inputBg, marginBottom: 8 }]}
                             />
                             {condOperator === 'between' && (
                               <TextInput
@@ -13563,7 +13746,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                                 keyboardType="numeric"
                                 autoCapitalize="none"
                                 autoCorrect={false}
-                                style={[styles.renameInput, { flex: 1, color: palette.cellText, borderColor: palette.helpBorder, backgroundColor: palette.inputBg, marginBottom: 8 }]}
+                                style={[styles.renameInput, isCompact && { fontSize: 16 }, { flex: 1, color: palette.cellText, borderColor: palette.helpBorder, backgroundColor: palette.inputBg, marginBottom: 8 }]}
                               />
                             )}
                           </View>
@@ -13719,7 +13902,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                             placeholderTextColor={palette.mutedText}
                             autoCapitalize="none"
                             autoCorrect={false}
-                            style={[styles.renameInput, { color: palette.cellText, borderColor: palette.helpBorder, backgroundColor: palette.inputBg, marginBottom: 8 }]}
+                            style={[styles.renameInput, isCompact && { fontSize: 16 }, { color: palette.cellText, borderColor: palette.helpBorder, backgroundColor: palette.inputBg, marginBottom: 8 }]}
                           />
                         )}
                         {(valType === 'number' || valType === 'textLength') && (
@@ -13732,7 +13915,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                               keyboardType="numeric"
                               autoCapitalize="none"
                               autoCorrect={false}
-                              style={[styles.renameInput, { flex: 1, color: palette.cellText, borderColor: palette.helpBorder, backgroundColor: palette.inputBg, marginBottom: 8 }]}
+                              style={[styles.renameInput, isCompact && { fontSize: 16 }, { flex: 1, color: palette.cellText, borderColor: palette.helpBorder, backgroundColor: palette.inputBg, marginBottom: 8 }]}
                             />
                             <TextInput
                               value={valMax}
@@ -13742,7 +13925,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                               keyboardType="numeric"
                               autoCapitalize="none"
                               autoCorrect={false}
-                              style={[styles.renameInput, { flex: 1, color: palette.cellText, borderColor: palette.helpBorder, backgroundColor: palette.inputBg, marginBottom: 8 }]}
+                              style={[styles.renameInput, isCompact && { fontSize: 16 }, { flex: 1, color: palette.cellText, borderColor: palette.helpBorder, backgroundColor: palette.inputBg, marginBottom: 8 }]}
                             />
                           </View>
                         )}
@@ -13819,7 +14002,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                           placeholder="Comment / note…"
                           placeholderTextColor={palette.mutedText}
                           multiline
-                          style={[styles.renameInput, { minHeight: 64, textAlignVertical: 'top', color: palette.cellText, borderColor: palette.helpBorder, backgroundColor: palette.inputBg, marginBottom: 8 }]}
+                          style={[styles.renameInput, isCompact && { fontSize: 16 }, { minHeight: 64, textAlignVertical: 'top', color: palette.cellText, borderColor: palette.helpBorder, backgroundColor: palette.inputBg, marginBottom: 8 }]}
                         />
                         <TextInput
                           value={linkText}
@@ -13829,7 +14012,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                           autoCapitalize="none"
                           autoCorrect={false}
                           keyboardType="url"
-                          style={[styles.renameInput, { color: palette.cellText, borderColor: palette.helpBorder, backgroundColor: palette.inputBg, marginBottom: 8 }]}
+                          style={[styles.renameInput, isCompact && { fontSize: 16 }, { color: palette.cellText, borderColor: palette.helpBorder, backgroundColor: palette.inputBg, marginBottom: 8 }]}
                         />
                         <View style={styles.renameActions}>
                           {linkText.trim() ? (
@@ -13889,7 +14072,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                           placeholderTextColor={palette.mutedText}
                           autoCapitalize="none"
                           autoCorrect={false}
-                          style={[styles.renameInput, { color: palette.cellText, borderColor: palette.helpBorder, backgroundColor: palette.inputBg, marginBottom: 8 }]}
+                          style={[styles.renameInput, isCompact && { fontSize: 16 }, { color: palette.cellText, borderColor: palette.helpBorder, backgroundColor: palette.inputBg, marginBottom: 8 }]}
                         />
                         <TextInput
                           value={namedRefText}
@@ -13898,7 +14081,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                           placeholderTextColor={palette.mutedText}
                           autoCapitalize="none"
                           autoCorrect={false}
-                          style={[styles.renameInput, { color: palette.cellText, borderColor: palette.helpBorder, backgroundColor: palette.inputBg, marginBottom: 8 }]}
+                          style={[styles.renameInput, isCompact && { fontSize: 16 }, { color: palette.cellText, borderColor: palette.helpBorder, backgroundColor: palette.inputBg, marginBottom: 8 }]}
                         />
                         {Object.entries(namedRanges).map(([name, ref], nameIdx) => (
                           <View
@@ -13939,8 +14122,8 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                                 setToolError('Enter a valid name (letters, numbers, underscore; not like A1).');
                                 return;
                               }
-                              if (!rf) {
-                                setToolError('Enter a cell or range reference.');
+                              if (!rf || !parseRangeLabel(rf)) {
+                                setToolError('Enter a valid cell or range reference (e.g. Sheet1!$A$1:$A$10).');
                                 return;
                               }
                               setToolError('');
@@ -14214,7 +14397,7 @@ export const BahiSpreadsheet = forwardRef<BahiSpreadsheetRef, BahiSpreadsheetPro
                   onChangeText={setRenameText}
                   onSubmitEditing={handleCommitRename}
                   style={[
-                    styles.renameInput,
+                    styles.renameInput, isCompact && { fontSize: 16 },
                     {
                       color: palette.cellText,
                       borderColor: resolvedAccent,
