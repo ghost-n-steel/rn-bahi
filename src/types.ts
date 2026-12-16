@@ -145,6 +145,8 @@ export interface CellFormat {
   sparkline?: string;
   sparklineType?: 'column' | 'line';
   numberFormat?: NumberFormatType;
+  /** Currency symbol used when numberFormat is 'currency'/'accounting' (default: '$', e.g. '₹') */
+  currencySymbol?: string;
   decimals?: number;
   border?: CellBorderType;
   borderColor?: string;

@@ -1,4 +1,4 @@
-import { CellFormatMap, CellGrid, ExportAOAOptions, ExportDelimitedOptions, ExportPDFOptions, ExportXLSXOptions, ImportFormat, ImportSheetOptions, SheetData } from './types';
+import { CellFormat, CellFormatMap, CellGrid, CellValidation, ConditionalFormatRule, ExportAOAOptions, ExportDelimitedOptions, ExportPDFOptions, ExportXLSXOptions, ImportFormat, ImportSheetOptions, MergedRange, SheetData, SheetFilterState, SheetProtection } from './types';
 export interface ParsedSheetResult {
     format: ImportFormat;
     sheets: Array<{
@@ -10,6 +10,14 @@ export interface ParsedSheetResult {
         colWidths?: Record<number, number>;
         rowHeights?: Record<number, number>;
         tabColor?: string;
+        mergedCells?: MergedRange[];
+        freezeRows?: number;
+        filterState?: SheetFilterState | null;
+        conditionalFormats?: ConditionalFormatRule[];
+        dataValidations?: Record<string, CellValidation>;
+        sheetProtection?: SheetProtection;
+        selectedCell?: string;
+        selectionEnd?: string;
     }>;
     activeSheetName?: string;
     detectedDelimiter?: string;
@@ -22,6 +30,36 @@ export declare function sheetToAOA(data: CellGrid, computedValues?: Record<strin
     rowCount?: number;
     colCount?: number;
 }): string[][];
+/**
+ * Convert a foreign cell-format object into rn-bahi's `CellFormat` (idempotent).
+ *
+ * Accepts spreadsheet/JSON payloads that use web/Excel-style keys, e.g.
+ * `{ backgroundColor, color, fontWeight, fontStyle, textDecoration, textAlign,
+ *    borderTop: '1px solid #94A3B8', numberFormat: '₹#,##,##0.00' }`,
+ * or a wrapped cell `{ value, style: { ... } }`, and maps them cleanly:
+ * `backgroundColor→bgColor`, `color→textColor`, `fontWeight:'bold'→bold`,
+ * `textAlign→align`, border css strings → border flags + `borderColor`, and
+ * number-format masks → `numberFormat` (+ `currencySymbol`/`decimals`).
+ * App-native keys pass through unchanged. `verticalAlign` and border styles
+ * (solid/double/…) have no app equivalent and are dropped (edges still apply).
+ */
+export declare function normalizeCellFormat(input: unknown): CellFormat;
+/**
+ * Expand range-keyed formats (e.g. `{ 'B2:C7': {...} }`) into per-cell formats.
+ * Single-cell entries win over range entries for the same cell.
+ */
+export declare function expandRangeFormats(input: CellFormatMap): CellFormatMap;
+/**
+ * Convert foreign conditional-formatting rules to app `ConditionalFormatRule[]`.
+ * Handles doc-style `{ ruleType:'CELL_VALUE', operator:'LESS_THAN', values:[0],
+ * style:{ color, backgroundColor, bold } }` and app-shaped rules.
+ * `COLOR_SCALE` rules have no app equivalent and are skipped.
+ */
+export declare function normalizeConditionalFormats(raw: unknown): ConditionalFormatRule[];
+/** Convert foreign per-cell validations to app `Record<cellId, CellValidation>` (chip colors etc. dropped). */
+export declare function normalizeDataValidations(raw: unknown): Record<string, CellValidation>;
+/** Convert foreign merged-range payloads to app `MergedRange[]` (`{start, end}` cell ids). */
+export declare function normalizeMergedRanges(raw: unknown): MergedRange[];
 export declare function aoaToCellGrid(rows: (string | number | boolean | null | undefined)[][], options?: {
     startRow?: number;
     startCol?: number;
